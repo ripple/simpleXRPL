@@ -29,11 +29,22 @@ export interface BatchOperation {
   readonly label: string
 }
 
+/**
+ * The only option a batched operation takes. Fees, dry-runs and idempotency
+ * belong to the Batch as a whole, so a write method's other options are not
+ * offered here.
+ */
+export interface BatchOperationOptions {
+  /** The account this operation acts as; defaults to the Batch's `from`. */
+  readonly from?: AccountSelector
+}
+
 /** A vertical write method, re-typed to queue the operation instead. */
 type QueuedMethod<Method> = Method extends (
-  ...args: infer Args
+  params: infer Params,
+  options?: never,
 ) => Promise<SubmissionResult>
-  ? (...args: Args) => BatchOperation
+  ? (params: Params, options?: BatchOperationOptions) => BatchOperation
   : never
 
 /** The batchable write methods of one vertical. */
@@ -53,6 +64,9 @@ export type BatchView<Vertical, Methods extends keyof Vertical> = {
  *
  * `from` is the only option a batched operation accepts; it defaults to the
  * Batch's own `from`. Fees, dry-runs and idempotency belong to the Batch.
+ *
+ * An operation belongs to the `submit` call whose builder made it, and can be
+ * used in its array once.
  */
 export interface BatchBuilder {
   /** Batchable `client.xrp` writes. */

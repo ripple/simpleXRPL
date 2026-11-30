@@ -256,7 +256,9 @@ describe('the Batch builder', () => {
       const { client, ledger } = await batchClient()
       await expect(
         client.batch.submit('allOrNothing', (op) => [
-          op.xrp.transfer({ to: other, amount: '1' }, options),
+          // The builder's types leave these options out; a plain-JavaScript
+          // caller can still pass them, so they are rejected at run time too.
+          op.xrp.transfer({ to: other, amount: '1' }, options as never),
           op.xrp.transfer({ to: other, amount: '2' }),
         ]),
       ).rejects.toThrow(
@@ -268,6 +270,61 @@ describe('the Batch builder', () => {
       expect(ledger.submitted).toHaveLength(0)
     },
   )
+
+  it('offers only `from` as an operation option at compile time', async () => {
+    const { client, addresses } = await batchClient()
+    const result = await client.batch.submit('allOrNothing', (op) => [
+      op.xrp.transfer({ to: other, amount: '1' }, { from: addresses[0] }),
+      op.xrp.transfer({ to: other, amount: '2' }),
+    ])
+    expect(result.intent.status).toBe('success')
+
+    await expect(
+      client.batch.submit('allOrNothing', (op) => [
+        // @ts-expect-error -- `dryRun` is a whole-submission option, not offered here
+        op.xrp.transfer({ to: other, amount: '1' }, { dryRun: false }),
+        op.xrp.transfer({ to: other, amount: '2' }),
+      ]),
+    ).rejects.toBeInstanceOf(IntentValidationError)
+  })
+
+  it('accepts an operation once: the same one cannot be two inner transactions', async () => {
+    const { client, ledger } = await batchClient()
+    await expect(
+      client.batch.submit('allOrNothing', (op) => {
+        const payment = op.xrp.transfer({ to: other, amount: '1' })
+        return [payment, payment]
+      }),
+    ).rejects.toThrow(/each used once/u)
+    expect(ledger.submitted).toHaveLength(0)
+  })
+
+  it('refuses an operation built for another Batch', async () => {
+    // An operation keeps the account it was built for. Carried into a Batch
+    // submitted by someone else, that account would silently co-sign it.
+    const { client, ledger, addresses } = await batchClient({ signerCount: 2 })
+    let carried: BatchOperation | undefined
+    await client.batch.submit('allOrNothing', (op) => {
+      carried = op.xrp.transfer({ to: other, amount: '5' })
+      return [
+        op.xrp.transfer({ to: other, amount: '1' }),
+        op.xrp.transfer({ to: other, amount: '2' }),
+      ]
+    })
+    expect(ledger.submitted).toHaveLength(1)
+
+    await expect(
+      client.batch.submit(
+        'allOrNothing',
+        (op) => [
+          carried as BatchOperation,
+          op.xrp.transfer({ to: other, amount: '2' }),
+        ],
+        { from: addresses[1] },
+      ),
+    ).rejects.toThrow(/only accepts operations made by the builder/u)
+    expect(ledger.submitted).toHaveLength(1)
+  })
 
   it('rejects something that is not an operation from the builder', async () => {
     const { client } = await batchClient()

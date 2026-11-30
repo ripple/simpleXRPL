@@ -73,7 +73,22 @@ const BATCHABLE = {
 } as const
 
 /** The submission each queued operation resolves to, keyed by the operation. */
-const captures = new WeakMap<BatchOperation, Promise<SubmitRequest>>()
+type Captures = Map<BatchOperation, Promise<SubmitRequest>>
+
+/** What one `batch.submit` call captures its operations with. */
+export interface BatchCapture {
+  /** The builder to hand to the caller's callback. */
+  readonly builder: BatchBuilder
+
+  /**
+   * Resolve an operation this builder queued to the submission it captured.
+   * Each operation resolves once: it is one inner transaction of one Batch.
+   *
+   * @throws {@link IntentValidationError} if the operation was not queued by
+   * this builder, was already taken, or the write it queued was invalid.
+   */
+  readonly take: (operation: BatchOperation) => Promise<SubmitRequest>
+}
 
 /** Runs a write against a capturing host and returns its queued operation. */
 interface Queue {
@@ -149,9 +164,14 @@ function capturingHost(
  *
  * @param host - The client the writes would otherwise submit through.
  * @param from - The Batch's submitting account.
+ * @param captures - Receives each queued operation's captured submission.
  * @returns The queueing function.
  */
-function queueOn(host: SubmissionHost, from: Account): Queue {
+function queueOn(
+  host: SubmissionHost,
+  from: Account,
+  captures: Captures,
+): Queue {
   return (label, run) => {
     const requests: SubmitRequest[] = []
     const captured = Promise.resolve()
@@ -204,18 +224,23 @@ function viewsOn(queue: Queue) {
 }
 
 /**
- * Build the object handed to a `batch.submit` callback: the batchable write
- * methods of every vertical, each queueing instead of submitting.
+ * Set up capture for one `batch.submit` call: the builder handed to the
+ * callback (the batchable write methods of every vertical, each queueing
+ * instead of submitting) and the function that redeems what it queued.
+ *
+ * Captures are kept per call, so an operation cannot be carried into another
+ * Batch, where it would keep the account it was built for.
  *
  * @param host - The client the Batch is submitted through.
  * @param from - The Batch's submitting account.
- * @returns The builder.
+ * @returns The builder and its `take` function.
  */
-export function batchBuilder(
+export function captureBatch(
   host: SubmissionHost,
   from: Account,
-): BatchBuilder {
-  const view = viewsOn(queueOn(host, from))
+): BatchCapture {
+  const captures: Captures = new Map()
+  const view = viewsOn(queueOn(host, from, captures))
   const builder: BatchBuilder = {
     xrp: view('xrp', XRP, BATCHABLE.xrp),
     iou: view('iou', IOU, BATCHABLE.iou),
@@ -224,26 +249,19 @@ export function batchBuilder(
     domain: view('domain', Domain, BATCHABLE.domain),
     account: view('account', AccountVertical, BATCHABLE.account),
   }
-  return Object.freeze(builder)
-}
-
-/**
- * Resolve a queued operation to the submission it captured.
- *
- * @param operation - An operation returned by a {@link BatchBuilder} method.
- * @returns The captured submission.
- * @throws {@link IntentValidationError} if `operation` did not come from a
- * builder, or the write it queued was invalid.
- */
-export async function capturedRequest(
-  operation: BatchOperation,
-): Promise<SubmitRequest> {
-  const captured = captures.get(operation)
-  if (captured === undefined) {
-    throw new IntentValidationError(
-      'A Batch only accepts operations made by the builder passed to its ' +
-        'callback, e.g. `(op) => [op.xrp.transfer(...), op.token.transfer(...)]`.',
-    )
+  return {
+    builder: Object.freeze(builder),
+    async take(operation): Promise<SubmitRequest> {
+      const captured = captures.get(operation)
+      if (captured === undefined) {
+        throw new IntentValidationError(
+          'A Batch only accepts operations made by the builder passed to its ' +
+            'callback, each used once, e.g. ' +
+            '`(op) => [op.xrp.transfer(...), op.token.transfer(...)]`.',
+        )
+      }
+      captures.delete(operation)
+      return captured
+    },
   }
-  return captured
 }

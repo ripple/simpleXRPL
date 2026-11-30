@@ -598,3 +598,46 @@ export class BatchFailedError extends SimpleXRPLError {
     this.txHash = txHash
   }
 }
+
+/**
+ * A Batch was submitted and validated, but the SDK could not read what happened
+ * to its inner transactions (the ledger lookups failed or never gave a definite
+ * answer).
+ *
+ * The Batch is on the ledger: do not submit it again. Look the inner
+ * transactions up by hash (`innerHashes`) to see which were applied.
+ */
+export class BatchOutcomeUnknownError extends SimpleXRPLError {
+  /** The hash of the outer Batch transaction. */
+  public readonly txHash: string | undefined
+
+  /** The inner transaction hashes, in the order the operations were given. */
+  public readonly innerHashes: readonly string[]
+
+  /**
+   * Construct a BatchOutcomeUnknownError.
+   *
+   * @param details - The submitted Batch's hashes.
+   * @param details.txHash - The hash of the outer Batch transaction.
+   * @param details.innerHashes - The inner transaction hashes, in order.
+   * @param options - Optional settings.
+   * @param options.cause - The last lookup failure.
+   */
+  public constructor(
+    details: {
+      readonly txHash: string | undefined
+      readonly innerHashes: readonly string[]
+    },
+    options?: { cause?: unknown },
+  ) {
+    super(
+      `The Batch was submitted and validated (${details.txHash ?? 'hash unknown'}), ` +
+        'but the result of its inner transactions could not be read. Do not ' +
+        'submit it again: look the inner transactions up by hash to see which ' +
+        'were applied.',
+      options,
+    )
+    this.txHash = details.txHash
+    this.innerHashes = details.innerHashes
+  }
+}

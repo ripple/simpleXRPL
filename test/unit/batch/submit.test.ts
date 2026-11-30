@@ -1,3 +1,4 @@
+import { secp256k1 } from '@noble/curves/secp256k1'
 import { verify } from 'ripple-keypairs'
 import {
   BatchFlags,
@@ -5,6 +6,7 @@ import {
   MPTokenAuthorizeFlags,
   Wallet,
   decodeAccountID,
+  encodeForSigning,
   encodeForSigningBatch,
   hashes,
 } from 'xrpl'
@@ -14,6 +16,8 @@ import {
   AccountNotFoundError,
   BATCH_NOT_APPLIED,
   BatchFailedError,
+  BatchOutcomeUnknownError,
+  ExternalSigner,
   IntentValidationError,
   SignerCapabilityError,
 } from '../../../src/index.js'
@@ -260,6 +264,42 @@ describe('batch.submit — outcome', () => {
   })
 })
 
+describe('batch.submit — when the result cannot be read', () => {
+  const bob = Wallet.generate().classicAddress
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('says the Batch landed and must not be resubmitted, with its hashes', async () => {
+    jest.useFakeTimers()
+    const lookupFailure = new Error('websocket was closed')
+    const { client, ledger } = await batchClient({ lookupFailure })
+
+    const pending = failureOf(
+      client.batch.submit('allOrNothing', (op) => [
+        op.xrp.transfer({ to: bob, amount: '1' }),
+        op.xrp.transfer({ to: bob, amount: '2' }),
+      ]),
+    )
+    await jest.advanceTimersByTimeAsync(10_000)
+    const failure = await pending
+
+    // The transaction was sent exactly once and is on the ledger; a bare
+    // transport error here would invite a retry that pays everything twice.
+    expect(ledger.submitted).toHaveLength(1)
+    expect(failure).toBeInstanceOf(BatchOutcomeUnknownError)
+    const unknown = failure as BatchOutcomeUnknownError
+    expect(unknown.txHash).toBe(OUTER_HASH)
+    expect(unknown.cause).toBe(lookupFailure)
+    expect(unknown.innerHashes).toEqual(
+      ledger
+        .lastBatch()
+        .RawTransactions.map((raw) => hashes.hashSignedTx(raw.RawTransaction)),
+    )
+  })
+})
+
 describe('batch.submit — multiple accounts', () => {
   it('collects a co-signature from every other account with an operation', async () => {
     const { client, ledger, addresses, wallets } = await batchClient({
@@ -313,6 +353,60 @@ describe('batch.submit — multiple accounts', () => {
     expect(
       batch.RawTransactions.map((raw) => raw.RawTransaction.Sequence),
     ).toEqual([11, 50, 50, 51])
+  })
+
+  it('lets an external signer submit, with a local account co-signing', async () => {
+    const privateKey = secp256k1.utils.randomPrivateKey()
+    const publicKey = Buffer.from(secp256k1.getPublicKey(privateKey, true))
+      .toString('hex')
+      .toUpperCase()
+    const external = await ExternalSigner.create({
+      signer: {
+        algorithm: 'secp256k1',
+        publicKey: async () => publicKey,
+        signDigest: async (digest) => secp256k1.sign(digest, privateKey),
+      },
+    })
+    const { client, ledger, addresses, wallets } = await batchClient({
+      extraSigners: [external],
+    })
+    const [alice] = addresses
+    const kms = external.primary.address
+
+    const result = await client.batch.submit(
+      'allOrNothing',
+      (op) => [
+        op.xrp.transfer({ to: alice, amount: '1' }),
+        op.xrp.transfer({ to: kms, amount: '1' }, { from: alice }),
+      ],
+      { from: kms },
+    )
+
+    expect(result.intent.steps.map((step) => step.account)).toEqual([
+      kms,
+      alice,
+    ])
+    const batch = ledger.lastBatch()
+    // The external key signs the outer transaction...
+    expect(batch.Account).toBe(kms)
+    expect(batch.SigningPubKey).toBe(publicKey)
+    const { TxnSignature, ...unsigned } = batch
+    expect(
+      verify(encodeForSigning(unsigned), TxnSignature as string, publicKey),
+    ).toBe(true)
+    // ...and the local account co-signs.
+    const [cosigner] = (batch.BatchSigners ?? []).map(
+      (entry) => entry.BatchSigner,
+    )
+    expect(batch.BatchSigners).toHaveLength(1)
+    expect(cosigner.Account).toBe(alice)
+    expect(
+      verify(
+        cosignPayload(batch, alice),
+        cosigner.TxnSignature as string,
+        wallets[0].publicKey,
+      ),
+    ).toBe(true)
   })
 
   it('refuses a co-signer whose signer cannot co-sign a Batch', async () => {

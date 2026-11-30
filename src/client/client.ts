@@ -96,7 +96,7 @@ export class SimpleXRPLClient implements SubmissionHost {
   /** Account settings, regular key, and deposit preauthorization. */
   public readonly account: AccountVertical
 
-  /** Several operations submitted as one atomic Batch transaction. */
+  /** Several operations submitted as one Batch transaction. */
   public readonly batch: Batch
 
   /** Read-only observation of custodian governance intents (status/await). */

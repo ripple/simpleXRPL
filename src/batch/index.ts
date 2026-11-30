@@ -5,6 +5,7 @@ export type {
   BatchBuilder,
   BatchMode,
   BatchOperation,
+  BatchOperationOptions,
   BatchOutcome,
   BatchStatus,
   BatchStep,

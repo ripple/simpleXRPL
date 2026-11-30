@@ -15,7 +15,7 @@ implement the same `ExternalSigner` seam). Reads go straight through `xrpl`.
 The SDK ships six business-intent verticals — `xrp`, `iou`, `token`,
 `credential`, `domain`, and `account` — behind a single `SimpleXRPL.init(...)`
 entry point. `client.batch` submits operations from any of them as one
-atomic transaction.
+transaction.
 
 > **Status:** pre-1.0 and under active development. The public API may still
 > change between releases.
@@ -82,6 +82,13 @@ result.intent.steps // one per operation: hash, result, applied
 - **Outcome:** the outer Batch transaction succeeds even when inner operations
   fail, so read `intent.status` and `intent.steps`. If no operation succeeds,
   `submit` throws `BatchFailedError`.
+- **If the results can't be read back:** `submit` throws
+  `BatchOutcomeUnknownError`. The Batch is already on the ledger, so don't send
+  it again; check the `innerHashes` it carries.
+- **Checks run against the ledger as it is now.** A method's own pre-checks
+  don't see what an earlier operation in the same Batch will change. For
+  example, `token.destroy` is refused while tokens are outstanding, even if an
+  earlier operation claws them back.
 - **Signers:** accounts held by a local or external (KMS/HSM) signer. Ripple
   Custody and Palisade accounts can't submit or co-sign a Batch yet.
 

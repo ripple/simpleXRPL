@@ -23,7 +23,8 @@ import {
   requiredBatchSigners,
   toInnerTransaction,
 } from './assemble.js'
-import { batchBuilder, capturedRequest } from './capture.js'
+import { captureBatch } from './capture.js'
+import type { BatchCapture } from './capture.js'
 import { deriveBatchStatus, resolveBatchSteps } from './results.js'
 import type {
   BatchBuilder,
@@ -131,6 +132,38 @@ function ledgerIndexOf(result: SubmissionResult): number | undefined {
   return typeof ledgerIndex === 'number' ? ledgerIndex : undefined
 }
 
+/** An inner transaction as a Batch carries it. */
+type InnerTransaction = ReturnType<typeof toInnerTransaction>
+
+/**
+ * Redeem the operations a callback returned for the inner transactions they
+ * captured, in order.
+ *
+ * @param operations - What the caller's callback returned.
+ * @param capture - The capture the callback's builder belongs to.
+ * @returns The inner transactions.
+ * @throws {@link IntentValidationError} if there are too few or too many
+ * operations, or one is invalid or not from this Batch's builder.
+ */
+async function collectInners(
+  operations: readonly BatchOperation[],
+  capture: BatchCapture,
+): Promise<InnerTransaction[]> {
+  if (!Array.isArray(operations)) {
+    throw new IntentValidationError(
+      'The Batch callback must return an array of operations.',
+    )
+  }
+  assertOperationCount(operations.length)
+  const inners: InnerTransaction[] = []
+  for (const operation of operations) {
+    // eslint-disable-next-line no-await-in-loop -- in order: the first invalid operation is the one reported
+    const request = await capture.take(operation)
+    inners.push(toInnerTransaction(request.transaction))
+  }
+  return inners
+}
+
 /** A Batch that is assembled and autofilled, but not yet signed. */
 interface AssembledBatch {
   /** The autofilled outer Batch. */
@@ -144,7 +177,7 @@ interface AssembledBatch {
 }
 
 /**
- * Batch: submit several operations as one atomic XRPL transaction (XLS-56).
+ * Batch: submit several operations as one XRPL transaction (XLS-56).
  *
  * A Batch is not tied to one asset. It takes operations from any vertical
  * (payments, token transfers, offers, account settings) and submits them as a
@@ -199,6 +232,8 @@ export class Batch {
    * @throws {@link SignerCapabilityError} if an involved account's signer
    * cannot submit or co-sign a Batch.
    * @throws {@link BatchFailedError} if no inner transaction succeeded.
+   * @throws {@link BatchOutcomeUnknownError} if the Batch was submitted but its
+   * inner results could not be read. Do not resubmit: check them by hash.
    */
   public async submit(
     mode: BatchMode,
@@ -209,11 +244,12 @@ export class Batch {
   ): Promise<SubmissionResult<BatchOutcome>> {
     assertBatchMode(mode)
     const submitter = this.host.resolveAccount(options?.from)
-    const operations = await build(batchBuilder(this.host, submitter))
+    const capture = captureBatch(this.host, submitter)
+    const inners = await collectInners(await build(capture.builder), capture)
     const { batch, cosigners, innerHashes } = await this.assemble(
       mode,
       submitter,
-      operations,
+      inners,
     )
 
     const signed =
@@ -229,6 +265,7 @@ export class Batch {
       ledger: this.host.ledger,
       batch,
       hashes: innerHashes,
+      txHash: result.txHash,
       ledgerIndex: ledgerIndexOf(result),
     })
     const outcome = { mode, status: deriveBatchStatus(mode, steps), steps }
@@ -242,32 +279,19 @@ export class Batch {
   }
 
   /**
-   * Turn the queued operations into an autofilled Batch and work out who must
-   * co-sign it. Nothing is signed here.
+   * Turn the inner transactions into an autofilled Batch and work out who
+   * must co-sign it. Nothing is signed here.
    *
    * @param mode - The Batch mode.
    * @param submitter - The account submitting the Batch.
-   * @param operations - What the caller's callback returned.
+   * @param inners - The inner transactions, in order.
    * @returns The autofilled Batch, its co-signers and its inner hashes.
    */
   private async assemble(
     mode: BatchMode,
     submitter: Account,
-    operations: readonly BatchOperation[],
+    inners: readonly InnerTransaction[],
   ): Promise<AssembledBatch> {
-    if (!Array.isArray(operations)) {
-      throw new IntentValidationError(
-        'The Batch callback must return an array of operations.',
-      )
-    }
-    assertOperationCount(operations.length)
-    const inners = []
-    for (const operation of operations) {
-      // eslint-disable-next-line no-await-in-loop -- in order: the first invalid operation is the one reported
-      const request = await capturedRequest(operation)
-      inners.push(toInnerTransaction(request.transaction))
-    }
-
     const cosigners = requiredBatchSigners(submitter.address, inners).map(
       (address) => this.host.resolveAccount(address),
     )

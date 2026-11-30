@@ -42,8 +42,11 @@ export interface BatchLedger extends LedgerPort {
  * `innerResults` is the result of each inner transaction, by position.
  * `undefined` (the entry, not the array) means the ledger did not apply it.
  * Defaults to every inner transaction succeeding.
+ *
+ * `lookupFailure`, when set, is thrown by every inner-transaction lookup.
  */
 export interface BatchLedgerOptions {
+  readonly lookupFailure?: Error
   readonly innerResults?: ReadonlyArray<string | undefined>
 }
 
@@ -134,6 +137,9 @@ export function batchLedger(options: BatchLedgerOptions = {}): BatchLedger {
     async request<T>(req: LedgerRequest): Promise<T> {
       requests.push(req)
       if (req.command === 'tx') {
+        if (options.lookupFailure !== undefined) {
+          throw options.lookupFailure
+        }
         const index = lastBatch()
           .RawTransactions.map((raw) => hashes.hashSignedTx(raw.RawTransaction))
           .indexOf(String(req.transaction))

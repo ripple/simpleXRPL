@@ -2,7 +2,7 @@ import type { Batch, TxResponse } from 'xrpl'
 
 import { engineResultOf } from '../custodians/on-ledger-result.js'
 import { sleep } from '../custodians/poll-schedule.js'
-import { SimpleXRPLError } from '../errors.js'
+import { BatchOutcomeUnknownError } from '../errors.js'
 import type { LedgerPort } from '../ports/index.js'
 
 import { BATCH_NOT_APPLIED } from './types.js'
@@ -10,7 +10,7 @@ import type { BatchMode, BatchStatus, BatchStep } from './types.js'
 
 const TES_SUCCESS = 'tesSUCCESS'
 
-/** How many times to ask for an inner transaction the server cannot yet rule out. */
+/** How many times to ask for an inner transaction before giving up on an answer. */
 const LOOKUP_ATTEMPTS = 5
 
 /** The default pause between those attempts. */
@@ -26,6 +26,9 @@ export interface ResolveBatchStepsOptions {
 
   /** The inner transaction hashes, index-aligned with `batch.RawTransactions`. */
   readonly hashes: readonly string[]
+
+  /** The hash of the outer Batch transaction, reported if the lookup fails. */
+  readonly txHash?: string
 
   /**
    * The validated ledger the outer Batch landed in. Inner transactions are
@@ -61,59 +64,81 @@ function notFoundVerdict(error: unknown): boolean | undefined | 'other' {
   return typeof searchedAll === 'boolean' ? searchedAll : undefined
 }
 
+/** Thrown inside the lookup while the ledger has not given a definite answer. */
+class LookupInconclusive extends Error {}
+
 /**
- * Look one inner transaction up on the ledger.
+ * Ask the ledger once for an inner transaction.
+ *
+ * @param options - The ledger and the pinned ledger index.
+ * @param hash - The inner transaction's hash.
+ * @returns Its result code, or `undefined` if it was definitely not applied.
+ * @throws {@link LookupInconclusive} if this answer settles nothing: the
+ * request failed, the transaction is not validated yet, or the server did not
+ * confirm it searched the pinned ledger.
+ */
+async function askOnce(
+  options: ResolveBatchStepsOptions,
+  hash: string,
+): Promise<string | undefined> {
+  const { ledger, ledgerIndex } = options
+  const pinned = ledgerIndex !== undefined
+  let response: TxResponse
+  try {
+    response = await ledger.request<TxResponse>({
+      command: 'tx',
+      transaction: hash,
+      ...(pinned ? { min_ledger: ledgerIndex, max_ledger: ledgerIndex } : {}),
+    })
+  } catch (error) {
+    const searchedAll = notFoundVerdict(error)
+    // Without a pinned ledger there is no stronger answer to wait for.
+    if (searchedAll === true || (searchedAll === undefined && !pinned)) {
+      return undefined
+    }
+    throw new LookupInconclusive('lookup failed', { cause: error })
+  }
+  const result = engineResultOf(response)
+  if (response.result.validated && result !== undefined) {
+    return result
+  }
+  throw new LookupInconclusive('not validated yet')
+}
+
+/**
+ * Look one inner transaction up on the ledger, retrying until the answer is
+ * definite.
  *
  * An inner transaction the Batch's mode left out simply does not exist, and an
  * absent transaction is also what a server that is slightly behind reports. The
  * lookup is therefore pinned to the outer Batch's ledger: within one validated
- * ledger "not found" is final, and the server says (`searched_all`) whether it
- * actually had that ledger to search.
+ * ledger "not found" is final, but only once the server confirms
+ * (`searched_all: true`) that it searched that ledger. Anything short of that,
+ * including a failed request, is retried rather than read as "not applied".
  *
  * @param options - The ledger, the pinned ledger index and the retry pause.
  * @param hash - The inner transaction's hash.
  * @returns Its result code, or `undefined` if it was not applied.
- * @throws {@link SimpleXRPLError} if the server never confirms either way.
+ * @throws {@link LookupInconclusive} if the server never confirms either way.
  */
 async function lookupResult(
   options: ResolveBatchStepsOptions,
   hash: string,
 ): Promise<string | undefined> {
-  const { ledger, ledgerIndex } = options
-  const range =
-    ledgerIndex === undefined
-      ? {}
-      : { min_ledger: ledgerIndex, max_ledger: ledgerIndex }
-
+  let last: unknown
   for (let attempt = 0; attempt < LOOKUP_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      // eslint-disable-next-line no-await-in-loop -- a sequential retry
+      await sleep(options.retryDelayMs ?? LOOKUP_RETRY_MS)
+    }
     try {
       // eslint-disable-next-line no-await-in-loop -- a sequential retry
-      const response = await ledger.request<TxResponse>({
-        command: 'tx',
-        transaction: hash,
-        ...range,
-      })
-      const result = engineResultOf(response)
-      if (response.result.validated && result !== undefined) {
-        return result
-      }
+      return await askOnce(options, hash)
     } catch (error) {
-      const searchedAll = notFoundVerdict(error)
-      if (searchedAll === 'other') {
-        throw error
-      }
-      // Final unless the server says it could not search the pinned ledger.
-      if (searchedAll !== false) {
-        return undefined
-      }
+      last = error
     }
-    // eslint-disable-next-line no-await-in-loop -- a sequential retry
-    await sleep(options.retryDelayMs ?? LOOKUP_RETRY_MS)
   }
-  throw new SimpleXRPLError(
-    `The Batch was submitted, but the ledger did not confirm what happened to inner transaction ${hash}. ` +
-      'Look it up by hash to see whether it was applied.',
-  )
+  throw last
 }
 
 /**
@@ -121,13 +146,28 @@ async function lookupResult(
  *
  * @param options - The ledger, the Batch and its inner hashes.
  * @returns One step per inner transaction, in order.
+ * @throws {@link BatchOutcomeUnknownError} if the ledger does not give a
+ * definite answer for every inner transaction.
  */
 export async function resolveBatchSteps(
   options: ResolveBatchStepsOptions,
 ): Promise<BatchStep[]> {
-  const results = await Promise.all(
-    options.hashes.map(async (hash) => lookupResult(options, hash)),
-  )
+  const results: Array<string | undefined> = []
+  try {
+    // One at a time: a burst of lookups is what gets a client rate-limited.
+    for (const hash of options.hashes) {
+      // eslint-disable-next-line no-await-in-loop -- sequential by design
+      results.push(await lookupResult(options, hash))
+    }
+  } catch (error) {
+    // The Batch is already on the ledger. Say so, with what the caller needs to
+    // find out what happened, instead of surfacing a bare transport error that
+    // reads like a failed submission.
+    throw new BatchOutcomeUnknownError(
+      { txHash: options.txHash, innerHashes: options.hashes },
+      { cause: error instanceof LookupInconclusive ? error.cause : error },
+    )
+  }
   return options.batch.RawTransactions.map((raw, index) => {
     const inner = raw.RawTransaction
     const result = results[index]

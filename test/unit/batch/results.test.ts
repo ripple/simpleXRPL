@@ -4,7 +4,10 @@ import {
   deriveBatchStatus,
   resolveBatchSteps,
 } from '../../../src/batch/results.js'
-import { BATCH_NOT_APPLIED } from '../../../src/index.js'
+import {
+  BATCH_NOT_APPLIED,
+  BatchOutcomeUnknownError,
+} from '../../../src/index.js'
 import type {
   BatchMode,
   BatchStatus,
@@ -13,7 +16,7 @@ import type {
   LedgerRequest,
 } from '../../../src/index.js'
 
-import { txnNotFound } from './batch-fixture.js'
+import { OUTER_HASH, failureOf, txnNotFound } from './batch-fixture.js'
 
 /** The part of a `tx` response the lookup reads. */
 interface TxLookup {
@@ -189,10 +192,96 @@ describe('resolveBatchSteps', () => {
     expect(requests[0]).not.toHaveProperty('min_ledger')
   })
 
-  it('gives up with a clear error if the server never confirms either way', async () => {
-    const { ledger } = lookupLedger(() => {
-      throw txnNotFound(false)
+  it('does not read a pinned not-found as final unless the server searched the ledger', async () => {
+    // Some servers answer `txnNotFound` with no `searched_all` at all. With the
+    // ledger pinned that settles nothing, so it must not surface as "not applied".
+    const { ledger } = lookupLedger((_req, attempt) => {
+      if (attempt === 0) {
+        throw txnNotFound(undefined)
+      }
+      return found('tesSUCCESS')
     })
+    const steps = await resolveBatchSteps({
+      ledger,
+      batch: BATCH,
+      hashes: [HASH_A, HASH_B],
+      ledgerIndex: 77,
+      retryDelayMs: 0,
+    })
+    expect(steps.map((step) => step.result)).toEqual([
+      'tesSUCCESS',
+      'tesSUCCESS',
+    ])
+  })
+
+  it('recovers from a failed lookup by asking again', async () => {
+    const { ledger, requests } = lookupLedger((req, attempt) => {
+      if (req.transaction === HASH_A && attempt === 0) {
+        throw new Error('slowDown')
+      }
+      return found('tesSUCCESS')
+    })
+    const steps = await resolveBatchSteps({
+      ledger,
+      batch: BATCH,
+      hashes: [HASH_A, HASH_B],
+      ledgerIndex: 77,
+      retryDelayMs: 0,
+    })
+    expect(steps.map((step) => step.result)).toEqual([
+      'tesSUCCESS',
+      'tesSUCCESS',
+    ])
+    // One at a time, in order: the retry finishes before the next lookup starts.
+    expect(requests.map((req) => String(req.transaction))).toEqual([
+      HASH_A,
+      HASH_A,
+      HASH_B,
+    ])
+  })
+
+  it.each([
+    ['the server never searches the pinned ledger', txnNotFound(false)],
+    ['the server never says whether it searched', txnNotFound(undefined)],
+    ['every lookup fails in transit', new Error('socket closed')],
+    [
+      'the ledger keeps returning another error',
+      Object.assign(new Error('x'), { data: { error: 'slowDown' } }),
+    ],
+    ['the port rejects with a non-error', 'boom'],
+  ])(
+    'reports the outcome as unknown, not as a failed submit, when %s',
+    async (_name, error) => {
+      const { ledger, requests } = lookupLedger(() => {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- a ledger port may reject with anything
+        throw error
+      })
+      const failure = await failureOf(
+        resolveBatchSteps({
+          ledger,
+          batch: BATCH,
+          hashes: [HASH_A, HASH_B],
+          txHash: OUTER_HASH,
+          ledgerIndex: 77,
+          retryDelayMs: 0,
+        }),
+      )
+
+      // The Batch is on the ledger. The caller gets its hash and the inner
+      // hashes to check, and is told not to send it again.
+      expect(failure).toBeInstanceOf(BatchOutcomeUnknownError)
+      const unknown = failure as BatchOutcomeUnknownError
+      expect(unknown.txHash).toBe(OUTER_HASH)
+      expect(unknown.innerHashes).toEqual([HASH_A, HASH_B])
+      expect(unknown.cause).toBe(error)
+      expect(unknown.message).toMatch(/Do not submit it again/u)
+      // It stops at the first inner transaction it cannot settle.
+      expect(requests).toHaveLength(5)
+    },
+  )
+
+  it('reports a transaction that never validates as unknown', async () => {
+    const { ledger } = lookupLedger(() => found('tesSUCCESS', false))
     await expect(
       resolveBatchSteps({
         ledger,
@@ -201,25 +290,7 @@ describe('resolveBatchSteps', () => {
         ledgerIndex: 77,
         retryDelayMs: 0,
       }),
-    ).rejects.toThrow(/did not confirm what happened to inner transaction/u)
-  })
-
-  it.each([
-    ['a transport error', new Error('socket closed')],
-    [
-      'another ledger error',
-      Object.assign(new Error('x'), { data: { error: 'noNetwork' } }),
-    ],
-    ['a non-object', 'boom'],
-    ['an error with empty data', Object.assign(new Error('x'), { data: null })],
-  ])('rethrows %s instead of reporting "not applied"', async (_name, error) => {
-    const { ledger } = lookupLedger(() => {
-      // eslint-disable-next-line @typescript-eslint/only-throw-error -- a ledger port may reject with anything
-      throw error
-    })
-    await expect(
-      resolveBatchSteps({ ledger, batch: BATCH, hashes: [HASH_A, HASH_B] }),
-    ).rejects.toBe(error)
+    ).rejects.toBeInstanceOf(BatchOutcomeUnknownError)
   })
 })
 

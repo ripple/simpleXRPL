@@ -1,5 +1,5 @@
 /**
- * Submit several operations as one atomic Batch transaction (XLS-56).
+ * Submit several operations as one Batch transaction (XLS-56).
  *
  * `client.batch.submit` takes a mode and a callback. The callback receives a
  * builder (`op` here) carrying the same write methods as the client's
@@ -7,7 +7,12 @@
  * is signed or sent until the callback returns, and the whole array goes to the
  * ledger as a single transaction.
  */
-import { BatchFailedError, LocalSigner, SimpleXRPL } from 'simplexrpl'
+import {
+  BatchFailedError,
+  BatchOutcomeUnknownError,
+  LocalSigner,
+  SimpleXRPL,
+} from 'simplexrpl'
 
 // `XRPL_TREASURY_SEED` and `XRPL_DESK_SEED`: two funded testnet accounts. The
 // first seed found is the primary account.
@@ -40,24 +45,25 @@ try {
   // fee is spent); `outcome.steps` says what happened to each operation.
   if (error instanceof BatchFailedError) {
     console.log('batch did nothing:', error.txHash, error.outcome.steps)
+  } else if (error instanceof BatchOutcomeUnknownError) {
+    // The Batch is on the ledger, but its results could not be read back. Do
+    // not submit it again: look the inner transactions up by hash instead.
+    console.log('check these by hash:', error.txHash, error.innerHashes)
   } else {
     throw error
   }
 }
 
-// --- Two accounts: a swap that settles both ways or not at all --------------
+// --- Two accounts: both payments happen, or neither -------------------------
 // An operation acts as the Batch's account unless it names its own `from`.
 // Every other account with an operation co-signs the Batch; the Batch's account
 // submits it and pays the whole fee. Both accounts must be held by signers on
 // this client.
-const swap = await client.batch.submit('allOrNothing', (op) => [
+const settled = await client.batch.submit('allOrNothing', (op) => [
   op.xrp.transfer({ to: desk.address, amount: '50' }),
-  op.iou.transfer(
-    { ticker: 'USD', to: treasury.address, amount: '25' },
-    { from: desk.address },
-  ),
+  op.xrp.transfer({ to: supplier, amount: '20' }, { from: desk.address }),
 ])
-console.log('swap settled:', swap.intent.status)
+console.log('settled:', settled.intent.status)
 
 // --- Partial outcomes -------------------------------------------------------
 // `untilFailure` and `independent` can end with only some operations applied.
