@@ -1,9 +1,10 @@
 import { deriveAddress } from 'xrpl'
-import type { Transaction } from 'xrpl'
+import type { BatchSigner, Transaction } from 'xrpl'
 
 import type {
   Account,
   AccountRef,
+  BatchSignRequest,
   Custodian,
   CustodianKind,
   SignedEnvelope,
@@ -17,7 +18,7 @@ import { assertDryRunHonored, assertFeeHonored } from '../context-guards.js'
 import { engineResultOf } from '../on-ledger-result.js'
 
 import type { ExternalSignerPort } from './external-signer-port.js'
-import { signTransactionExternally } from './signing.js'
+import { signBatchExternally, signTransactionExternally } from './signing.js'
 
 /** Options for {@link ExternalSigner.create}. */
 export interface ExternalSignerOptions {
@@ -180,5 +181,20 @@ export class ExternalSigner implements Custodian {
       poll: async (): Promise<SubmissionResult> => result,
       wait: async (): Promise<SubmissionResult> => result,
     }
+  }
+
+  /**
+   * Co-sign a multi-account Batch for this signer's account.
+   *
+   * @param request - The autofilled Batch and the account to sign for.
+   * @returns The account's `BatchSigner` entry.
+   */
+  public async signBatch(request: BatchSignRequest): Promise<BatchSigner> {
+    return signBatchExternally({
+      batch: request.batch,
+      batchAccount: request.account.address,
+      publicKeyHex: this.publicKeyHex,
+      port: this.signer,
+    })
   }
 }

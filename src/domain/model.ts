@@ -1,4 +1,4 @@
-import type { Transaction, TxResponse } from 'xrpl'
+import type { Batch, BatchSigner, Transaction, TxResponse } from 'xrpl'
 
 import type { LedgerPort } from '../ports/ledger.js'
 
@@ -246,6 +246,20 @@ export interface SubmissionHandle {
 }
 
 /**
+ * A request for one account's co-signature on a multi-account Batch.
+ */
+export interface BatchSignRequest {
+  /**
+   * The outer Batch, fully autofilled: its sequence, flags and inner
+   * transactions are final, since the co-signature covers all of them.
+   */
+  readonly batch: Batch
+
+  /** The inner-transaction account this signature is given on behalf of. */
+  readonly account: Account
+}
+
+/**
  * A signing backend. Each implementation (local, Ripple Custody, Palisade)
  * adapts the canonical xrpl transaction to one backend's API and submission
  * flow, and is the unit of configuration on a client.
@@ -293,6 +307,13 @@ export interface Custodian {
     tx: Transaction,
     ctx: SubmissionContext,
   ) => Promise<SubmissionHandle>
+
+  /**
+   * Co-sign a multi-account Batch on behalf of one of this custodian's
+   * accounts: the account has an inner transaction in a Batch that another
+   * account submits. Absent on backends that cannot co-sign a Batch.
+   */
+  readonly signBatch?: (request: BatchSignRequest) => Promise<BatchSigner>
 }
 
 /**

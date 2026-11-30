@@ -16,8 +16,16 @@ export interface LedgerRequest {
  * and raw-signing paths can run against an in-memory ledger in tests.
  */
 export interface LedgerPort {
-  /** Fill network-derived fields (sequence, fee, last ledger sequence). */
-  readonly autofill: (tx: Transaction) => Promise<Transaction>
+  /**
+   * Fill network-derived fields (sequence, fee, last ledger sequence).
+   * `signersCount` is the number of extra signatures the fee must cover — the
+   * co-signers of a multi-account Batch — which cannot be inferred from the
+   * unsigned transaction.
+   */
+  readonly autofill: (
+    tx: Transaction,
+    signersCount?: number,
+  ) => Promise<Transaction>
 
   /** Submit a signed transaction blob. */
   readonly submit: (signedTxBlob: string) => Promise<SubmitResponse>

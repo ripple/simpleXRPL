@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file -- the error hierarchy lives in one file */
+import type { BatchOutcome } from './batch/types.js'
 import { readErrorBody } from './custodians/ripple/transport/error-body.js'
 import type { CustodianKind, SubmissionResult } from './domain/model.js'
 import type { components } from './generated/custody.js'
@@ -557,5 +558,43 @@ export class MultiStepFailureError extends SimpleXRPLError {
     super(`Multi-step operation failed at step ${failed.step}`)
     this.committed = committed
     this.failed = failed
+  }
+}
+
+/**
+ * A Batch was submitted, but none of its inner transactions succeeded, so it
+ * did nothing it was meant to. The outer Batch transaction is still recorded
+ * on the ledger and its fee is spent.
+ *
+ * A Batch that ends with only some inner transactions applied (possible in
+ * `untilFailure` and `independent` modes) does not throw: it returns with
+ * status `partial`.
+ */
+export class BatchFailedError extends SimpleXRPLError {
+  /** The Batch's mode, status (`failed`) and per-inner-transaction steps. */
+  public readonly outcome: BatchOutcome
+
+  /** The hash of the outer Batch transaction. */
+  public readonly txHash: string | undefined
+
+  /**
+   * Construct a BatchFailedError.
+   *
+   * @param outcome - The failed Batch's outcome.
+   * @param txHash - The hash of the outer Batch transaction.
+   */
+  public constructor(outcome: BatchOutcome, txHash: string | undefined) {
+    const results = outcome.steps
+      .map((step) => `${step.transactionType} ${step.result}`)
+      .join(', ')
+    const cause =
+      outcome.mode === 'allOrNothing'
+        ? ' In allOrNothing mode the ledger discards every inner transaction when one fails, without recording which one or why.'
+        : ''
+    super(
+      `Batch failed (${outcome.mode}): no inner transaction succeeded [${results}].${cause}`,
+    )
+    this.outcome = outcome
+    this.txHash = txHash
   }
 }

@@ -3,6 +3,7 @@ export type {
   Account,
   AccountRef,
   AccountSelector,
+  BatchSignRequest,
   Custodian,
   CustodianKind,
   CustodianRef,
