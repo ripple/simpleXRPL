@@ -100,13 +100,19 @@ jobs:
 
       # PRs opened with the default GITHUB_TOKEN don't trigger other workflows,
       # so CI won't run on them until someone pushes to the branch. Set
-      # SPEC_UPDATE_PR_TOKEN (a fine-grained PAT or GitHub App token with
-      # contents + pull-requests write) to have CI run on the PR automatically.
+      # SPEC_UPDATE_PR_TOKEN (a GitHub App token with contents + pull-requests
+      # write) to have CI run on the PR automatically.
+      #
+      # `sign-commits` makes the commit show as Verified: it is signed as
+      # github-actions[bot] with GITHUB_TOKEN, or as the app's bot with a GitHub
+      # App token. A personal access token still opens the PR, but leaves the
+      # commit unsigned.
       - name: Open or update the PR
         if: steps.fetch.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.SPEC_UPDATE_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          sign-commits: true
           branch: ${{ env.PR_BRANCH }}
           delete-branch: true
           add-paths: |
