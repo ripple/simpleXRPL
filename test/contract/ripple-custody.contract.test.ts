@@ -33,9 +33,19 @@ import { RippleCustody, SimpleXRPL } from '../../src/index.js'
 import type { CustodyTransfer, SubmissionResult } from '../../src/index.js'
 import { TESTNET_FAUCET, TESTNET_WS, ensureFunded } from '../helpers/testnet.js'
 
+import {
+  prepareSandboxPrimary,
+  requireSandboxRecipient,
+} from './helpers/custody-preflight.js'
 import { SANDBOX_PRIMARY, describeContract } from './helpers/custody-sandbox.js'
 
 const LIVE_TIMEOUT_MS = 120_000
+
+/**
+ * The suite's setup may have to faucet-fund the primary and wait for Custody to
+ * make that funding available, on top of the usual sign-in.
+ */
+const SETUP_TIMEOUT_MS = 240_000
 
 /** How long to wait for a newly proposed intent to become readable. */
 const DECISION_SETTLE_MS = 15_000
@@ -194,7 +204,6 @@ async function payCustodiedAccount(
   result: SubmissionResult
   transactionId: string
 }> {
-  await ensureFunded(SANDBOX_PRIMARY)
   await ensureFunded(to)
   const sender = await RippleCustody.fromEnv({
     primary: SANDBOX_PRIMARY,
@@ -254,7 +263,11 @@ describeContract('RippleCustody (live Custody sandbox)', () => {
     state = await buildRippleCustodyState(
       await resolveFromEnvOptions({ primary: SANDBOX_PRIMARY }),
     )
-  }, LIVE_TIMEOUT_MS)
+    // Every test that submits needs the primary registered on the node's
+    // network and holding XRP Custody will spend. Checked once here, so a
+    // sandbox that isn't ready fails with one message instead of many.
+    await prepareSandboxPrimary(custody)
+  }, SETUP_TIMEOUT_MS)
 
   it(
     'authenticates, resolves the author, and discovers XRPL accounts with the expected shape',
@@ -327,8 +340,6 @@ describeContract('RippleCustody (live Custody sandbox)', () => {
       // fresh keypair registered as a local signer on the same client, so
       // iou.issue() can sign the issuer's AccountSet/Payment through governance
       // and the holder's TrustSet locally in one multi-step flow.
-      await ensureFunded(SANDBOX_PRIMARY)
-
       const issuer = await RippleCustody.fromEnv({
         primary: SANDBOX_PRIMARY,
         defaultTimeoutMs: ISSUE_TIMEOUT_MS,
@@ -379,8 +390,6 @@ describeContract('RippleCustody (live Custody sandbox)', () => {
       // id in its own transaction record (ledgerData/rawTransaction are null).
       // The SDK recovers it from the on-chain tx metadata by hash — this asserts
       // that recovery end to end: without it, mptIssuanceId would be ''.
-      await ensureFunded(SANDBOX_PRIMARY)
-
       const issuer = await RippleCustody.fromEnv({
         primary: SANDBOX_PRIMARY,
         defaultTimeoutMs: ISSUE_TIMEOUT_MS,
@@ -922,6 +931,10 @@ describeContract('RippleCustody (live Custody sandbox)', () => {
   // sandbox quarantining a transfer between its own accounts and approving a
   // release without a human; a change to either shows up here as a failure.
   describe('releasing a quarantined transfer end to end', () => {
+    beforeAll(async () => {
+      await requireSandboxRecipient(custody)
+    }, LIVE_TIMEOUT_MS)
+
     it(
       'auto-release proposes a release for the payment, and Custody executes it',
       async () => {
