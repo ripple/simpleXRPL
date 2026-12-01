@@ -1,3 +1,4 @@
+import { Batch } from '../batch/index.js'
 import { LocalSigner } from '../custodians/local/index.js'
 import { RippleCustody } from '../custodians/ripple/index.js'
 import type { Account, AccountSelector, Custodian } from '../domain/index.js'
@@ -59,6 +60,22 @@ async function queryNetworkId(ledger: LedgerPort): Promise<number | undefined> {
 }
 
 /**
+ * Close a ledger connection, ignoring a failure to do so: it runs while another
+ * error is already on its way to the caller, and that one is the one to report.
+ *
+ * @param ledger - The ledger to close, if one was opened.
+ */
+async function disconnectQuietly(
+  ledger: LedgerPort | undefined,
+): Promise<void> {
+  try {
+    await ledger?.disconnect?.()
+  } catch {
+    // The error that got us here is the one worth reporting.
+  }
+}
+
+/**
  * The runtime client. Binds a set of pre-constructed custodians to a network,
  * flattens their discovered accounts into a single address to custodian index,
  * and resolves the account an operation acts on. Constructed only via
@@ -95,6 +112,9 @@ export class SimpleXRPLClient implements SubmissionHost {
   /** Account settings, regular key, and deposit preauthorization. */
   public readonly account: AccountVertical
 
+  /** Several operations submitted as one Batch transaction. */
+  public readonly batch: Batch
+
   /** Read-only observation of custodian governance intents (status/await). */
   public readonly intent: IntentInspector
 
@@ -130,6 +150,7 @@ export class SimpleXRPLClient implements SubmissionHost {
     this.credential = new Credential(this)
     this.domain = new Domain(this)
     this.account = new AccountVertical(this)
+    this.batch = new Batch(this)
     this.intent = new IntentInspector(this.signers)
     if (state.primarySigner instanceof RippleCustody) {
       const custody = state.primarySigner
@@ -188,10 +209,18 @@ export class SimpleXRPLClient implements SubmissionHost {
       ledger ??= new XrplLedger(config.xrpldUrl, config.faucetUrl)
       return queryNetworkId(ledger)
     }
-    const { index, networkId } = await buildAccountIndex(
-      signers,
-      resolveNetworkId,
-    )
+    let built: Awaited<ReturnType<typeof buildAccountIndex>>
+    try {
+      built = await buildAccountIndex(signers, resolveNetworkId)
+    } catch (error) {
+      // No client is returned to disconnect, so a ledger opened here would keep
+      // the caller's process alive. A ledger the caller passed in is theirs.
+      if (config.ledger === undefined) {
+        await disconnectQuietly(ledger)
+      }
+      throw error
+    }
+    const { index, networkId } = built
     return new SimpleXRPLClient({
       network: {
         xrpldUrl: config.xrpldUrl,

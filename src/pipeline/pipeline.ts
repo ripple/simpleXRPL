@@ -71,6 +71,12 @@ export async function submitTransaction(
   host: SubmissionHost,
   request: SubmitRequest,
 ): Promise<SubmissionResult> {
+  if (host.capture !== undefined) {
+    // Capture mode (see SubmissionHost.capture): validate as usual, then hand
+    // the built submission to the host instead of signing it.
+    validateProtocol(request.transaction)
+    return host.capture(request)
+  }
   const { account, resolved, context } = await prepareSubmission(host, request)
   const result = await account.signer.submitAndWait(resolved, context)
   return { ...result, idempotencyKey: context.idempotencyKey }
@@ -92,6 +98,11 @@ export async function submitTransactionAsync(
   host: SubmissionHost,
   request: SubmitRequest,
 ): Promise<SubmissionHandle> {
+  if (host.capture !== undefined) {
+    throw new IntentValidationError(
+      'An asynchronous submission cannot be captured into a Batch.',
+    )
+  }
   const { account, resolved, context } = await prepareSubmission(host, request)
   return account.signer.submitAsync(resolved, { ...context, async: true })
 }
@@ -147,7 +158,7 @@ async function prepareSubmission(
  * @param transaction - The transaction to validate.
  * @throws {@link IntentValidationError} if validation fails.
  */
-function validateProtocol(transaction: Transaction): void {
+export function validateProtocol(transaction: Transaction): void {
   try {
     validate(transaction)
   } catch (error) {

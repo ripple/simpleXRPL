@@ -14,7 +14,8 @@ implement the same `ExternalSigner` seam). Reads go straight through `xrpl`.
 
 The SDK ships six business-intent verticals — `xrp`, `iou`, `token`,
 `credential`, `domain`, and `account` — behind a single `SimpleXRPL.init(...)`
-entry point.
+entry point. `client.batch` submits operations from any of them as one
+transaction.
 
 > **Status:** pre-1.0 and under active development. The public API may still
 > change between releases.
@@ -53,6 +54,45 @@ See the [API reference](./docs/api-md/README.md) for every vertical, method, and
 type, and [`examples/`](./examples) for runnable, type-checked samples. Writes
 dispatch to whichever signing backend owns the account — local, Ripple Custody,
 Palisade, or an external signer — with no change to the call.
+
+## Batch: several operations in one transaction
+
+`client.batch.submit` sends several operations to the ledger as a single
+[Batch](https://github.com/XRPLF/XRPL-Standards/tree/master/XLS-0056-batch)
+transaction. The callback receives a builder with the same write methods as the
+verticals; each one queues its transaction instead of submitting it.
+
+```ts
+const result = await client.batch.submit('allOrNothing', (op) => [
+  op.xrp.transfer({ to: 'rSupplier...', amount: '25' }),
+  op.token.transfer({ to: 'rCustomer...', amount: units }),
+])
+
+result.intent.status // 'success' | 'partial'
+result.intent.steps // one per operation: hash, result, applied
+```
+
+- **Mode** (required) decides what happens when an operation fails:
+  `allOrNothing`, `onlyOne`, `untilFailure` or `independent`.
+- **Limits:** 2 to 8 operations, each a method that builds exactly one
+  transaction. Multi-step methods such as `iou.issue` can't be batched.
+- **Several accounts:** an operation acts as the Batch's `from` account unless it
+  sets its own `from`. Every other account co-signs, and the `from` account pays
+  the whole fee.
+- **Outcome:** the outer Batch transaction succeeds even when inner operations
+  fail, so read `intent.status` and `intent.steps`. If no operation succeeds,
+  `submit` throws `BatchFailedError`.
+- **If the results can't be read back:** `submit` throws
+  `BatchOutcomeUnknownError`. The Batch is already on the ledger, so don't send
+  it again; check the `innerHashes` it carries.
+- **Checks run against the ledger as it is now.** A method's own pre-checks
+  don't see what an earlier operation in the same Batch will change. For
+  example, `token.destroy` is refused while tokens are outstanding, even if an
+  earlier operation claws them back.
+- **Signers:** accounts held by a local or external (KMS/HSM) signer. Ripple
+  Custody and Palisade accounts can't submit or co-sign a Batch yet.
+
+See [`examples/14-batch.ts`](./examples/14-batch.ts).
 
 ## Native operations and the raw-signing fallback
 

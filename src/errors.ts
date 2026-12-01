@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file -- the error hierarchy lives in one file */
+import type { BatchOutcome } from './batch/types.js'
 import { readErrorBody } from './custodians/ripple/transport/error-body.js'
 import type { CustodianKind, SubmissionResult } from './domain/model.js'
 import type { components } from './generated/custody.js'
@@ -557,5 +558,86 @@ export class MultiStepFailureError extends SimpleXRPLError {
     super(`Multi-step operation failed at step ${failed.step}`)
     this.committed = committed
     this.failed = failed
+  }
+}
+
+/**
+ * A Batch was submitted, but none of its inner transactions succeeded, so it
+ * did nothing it was meant to. The outer Batch transaction is still recorded
+ * on the ledger and its fee is spent.
+ *
+ * A Batch that ends with only some inner transactions applied (possible in
+ * `untilFailure` and `independent` modes) does not throw: it returns with
+ * status `partial`.
+ */
+export class BatchFailedError extends SimpleXRPLError {
+  /** The Batch's mode, status (`failed`) and per-inner-transaction steps. */
+  public readonly outcome: BatchOutcome
+
+  /** The hash of the outer Batch transaction. */
+  public readonly txHash: string | undefined
+
+  /**
+   * Construct a BatchFailedError.
+   *
+   * @param outcome - The failed Batch's outcome.
+   * @param txHash - The hash of the outer Batch transaction.
+   */
+  public constructor(outcome: BatchOutcome, txHash: string | undefined) {
+    const results = outcome.steps
+      .map((step) => `${step.transactionType} ${step.result}`)
+      .join(', ')
+    const cause =
+      outcome.mode === 'allOrNothing'
+        ? ' In allOrNothing mode the ledger discards every inner transaction when one fails, without recording which one or why.'
+        : ''
+    super(
+      `Batch failed (${outcome.mode}): no inner transaction succeeded [${results}].${cause}`,
+    )
+    this.outcome = outcome
+    this.txHash = txHash
+  }
+}
+
+/**
+ * A Batch was submitted and validated, but the SDK could not read what happened
+ * to its inner transactions (the ledger lookups failed or never gave a definite
+ * answer).
+ *
+ * The Batch is on the ledger: do not submit it again. Look the inner
+ * transactions up by hash (`innerHashes`) to see which were applied.
+ */
+export class BatchOutcomeUnknownError extends SimpleXRPLError {
+  /** The hash of the outer Batch transaction. */
+  public readonly txHash: string | undefined
+
+  /** The inner transaction hashes, in the order the operations were given. */
+  public readonly innerHashes: readonly string[]
+
+  /**
+   * Construct a BatchOutcomeUnknownError.
+   *
+   * @param details - The submitted Batch's hashes.
+   * @param details.txHash - The hash of the outer Batch transaction.
+   * @param details.innerHashes - The inner transaction hashes, in order.
+   * @param options - Optional settings.
+   * @param options.cause - The last lookup failure.
+   */
+  public constructor(
+    details: {
+      readonly txHash: string | undefined
+      readonly innerHashes: readonly string[]
+    },
+    options?: { cause?: unknown },
+  ) {
+    super(
+      `The Batch was submitted and validated (${details.txHash ?? 'hash unknown'}), ` +
+        'but the result of its inner transactions could not be read. Do not ' +
+        'submit it again: look the inner transactions up by hash to see which ' +
+        'were applied.',
+      options,
+    )
+    this.txHash = details.txHash
+    this.innerHashes = details.innerHashes
   }
 }

@@ -88,8 +88,20 @@ describe('XrplLedger — operations connect lazily', () => {
     }
     const filled = await ledger.autofill(tx)
     expect(client.calls[0]).toBe('connect')
-    expect(client.autofill).toHaveBeenCalledWith(tx)
+    expect(client.autofill).toHaveBeenCalledWith(tx, undefined)
     expect(filled).toStrictEqual({ ...tx, Sequence: 7 })
+  })
+
+  it('autofill forwards the signer count, which prices a co-signed Batch', async () => {
+    const { ledger, client } = fakeLedger()
+    const tx: Transaction = {
+      TransactionType: 'Payment',
+      Account: ADDRESS,
+      Destination: ADDRESS,
+      Amount: '1',
+    }
+    await ledger.autofill(tx, 2)
+    expect(client.autofill).toHaveBeenCalledWith(tx, 2)
   })
 
   it('submit connects first, then delegates the blob', async () => {
