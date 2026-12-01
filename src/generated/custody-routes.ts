@@ -159,6 +159,10 @@ export const CUSTODY_ROUTES = {
     method: 'GET',
     path: '/v1/domains/{domainId}/channels/{channelId}',
   },
+  getChannelAuditEvents: {
+    method: 'GET',
+    path: '/v1/domains/{domainId}/channel-audit-events',
+  },
   getComplianceConfiguration: {
     method: 'GET',
     path: '/v1/domains/{domainId}/accounts/{accountId}/compliance-configuration',
@@ -224,6 +228,10 @@ export const CUSTODY_ROUTES = {
   getOmnibusHierarchy: {
     method: 'GET',
     path: '/v1/domains/{domainId}/omnibus/{omnibusId}/hierarchy',
+  },
+  getOmnibusTransfers: {
+    method: 'GET',
+    path: '/v1/domains/{domainId}/omnibus/{omnibusId}/transfers',
   },
   getOrder: {
     method: 'GET',
@@ -312,6 +320,7 @@ export const CUSTODY_ROUTES = {
   getUsers: { method: 'GET', path: '/v1/domains/{domainId}/users' },
   getVault: { method: 'GET', path: '/v1/vaults/{vaultId}' },
   getVaults: { method: 'GET', path: '/v1/vaults' },
+  getWebhookSigningKeys: { method: 'GET', path: '/v1/webhook-signing-keys' },
   HealthController_liveness: { method: 'GET', path: '/v1/health' },
   HealthController_readiness: { method: 'GET', path: '/v1/ready' },
   initiateParametersCompute: {
