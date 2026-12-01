@@ -1,11 +1,14 @@
 import {
   AccountNotFoundError,
   AmbiguousAccountError,
+  NetworkMismatchError,
   NoSignerError,
   SimpleXRPL,
   SimpleXRPLClient,
   SimpleXRPLError,
 } from '../../../src/index.js'
+import type { Account, Custodian } from '../../../src/index.js'
+import { XrplLedger } from '../../../src/ledger/index.js'
 
 import { makeCustodian } from './test-utils.js'
 
@@ -196,5 +199,67 @@ describe('SimpleXRPL.init', () => {
       expect(client.accounts.has('rA')).toBe(false)
       expect(() => client.resolveAccount('rA')).toThrow(AccountNotFoundError)
     })
+  })
+})
+
+describe('SimpleXRPL.init failing after it connected', () => {
+  /**
+   * A custodian whose primary address exists only on mainnet (network id 0), so
+   * init fails once it has asked the node which network it is on.
+   *
+   * @returns The stub custodian.
+   */
+  function mainnetOnlyCustodian(): Custodian {
+    const custodian: Custodian = {
+      ...makeCustodian('ripple-custody', ['rPrimary']),
+      listAccounts: async (): Promise<Account[]> => [
+        { address: 'rPrimary', networkId: 0, signer: custodian },
+      ],
+    }
+    return custodian
+  }
+
+  const serverInfo = { result: { info: { network_id: 1 } } }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('closes the ledger connection it opened', async () => {
+    jest.spyOn(XrplLedger.prototype, 'request').mockResolvedValue(serverInfo)
+    const disconnect = jest
+      .spyOn(XrplLedger.prototype, 'disconnect')
+      .mockResolvedValue()
+
+    await expect(
+      SimpleXRPL.init({ xrpldUrl: XRPLD, signers: [mainnetOnlyCustodian()] }),
+    ).rejects.toBeInstanceOf(NetworkMismatchError)
+    expect(disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('still reports the original error when closing fails too', async () => {
+    jest.spyOn(XrplLedger.prototype, 'request').mockResolvedValue(serverInfo)
+    jest
+      .spyOn(XrplLedger.prototype, 'disconnect')
+      .mockRejectedValue(new Error('socket already gone'))
+
+    await expect(
+      SimpleXRPL.init({ xrpldUrl: XRPLD, signers: [mainnetOnlyCustodian()] }),
+    ).rejects.toBeInstanceOf(NetworkMismatchError)
+  })
+
+  it('leaves a ledger the caller passed in open', async () => {
+    const ledger = new XrplLedger(XRPLD)
+    jest.spyOn(ledger, 'request').mockResolvedValue(serverInfo)
+    const disconnect = jest.spyOn(ledger, 'disconnect').mockResolvedValue()
+
+    await expect(
+      SimpleXRPL.init({
+        xrpldUrl: XRPLD,
+        signers: [mainnetOnlyCustodian()],
+        ledger,
+      }),
+    ).rejects.toBeInstanceOf(NetworkMismatchError)
+    expect(disconnect).not.toHaveBeenCalled()
   })
 })
