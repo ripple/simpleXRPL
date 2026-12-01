@@ -160,6 +160,9 @@ export const CUSTODY_AVAILABILITY: {
     'GET /v1/domains/{}/accounts/{}/sponsorships': {
       devbox: ['cmpt'],
     },
+    'GET /v1/domains/{}/channel-audit-events': {
+      official: '1.44+',
+    },
     'GET /v1/domains/{}/channels': {
       official: '1.19+',
       devbox: ['cmpt'],
@@ -262,6 +265,9 @@ export const CUSTODY_AVAILABILITY: {
     },
     'GET /v1/domains/{}/omnibus/{}/tenants/{}/deposit-wallet': {
       official: '1.36+',
+    },
+    'GET /v1/domains/{}/omnibus/{}/transfers': {
+      official: '1.44+',
     },
     'GET /v1/domains/{}/policies': {
       official: '1.15+',
@@ -426,6 +432,9 @@ export const CUSTODY_AVAILABILITY: {
     'GET /v1/vaults/{}/operations/prepared': {
       official: '1.15+',
       devbox: ['cmpt'],
+    },
+    'GET /v1/webhook-signing-keys': {
+      official: '1.44+',
     },
     'PATCH /v1/domains/{}/channels/{}': {
       official: '1.19+',
