@@ -1,0 +1,147 @@
+import { BatchFlags, GlobalFlags, convertTxFlagsToNumber } from 'xrpl'
+import type { Batch, SubmittableTransaction, Transaction } from 'xrpl'
+
+import { IntentValidationError } from '../errors.js'
+
+import type { BatchMode } from './types.js'
+
+/** A Batch needs at least this many inner transactions (a ledger rule). */
+export const MIN_BATCH_OPERATIONS = 2
+
+/** A Batch holds at most this many inner transactions (a ledger rule). */
+export const MAX_BATCH_OPERATIONS = 8
+
+/** The outer-transaction flag each mode sets. */
+const MODE_FLAGS: Readonly<Record<BatchMode, number>> = {
+  allOrNothing: BatchFlags.tfAllOrNothing,
+  onlyOne: BatchFlags.tfOnlyOne,
+  untilFailure: BatchFlags.tfUntilFailure,
+  independent: BatchFlags.tfIndependent,
+}
+
+/** An inner transaction as a Batch carries it. */
+type InnerTransaction = Batch['RawTransactions'][number]['RawTransaction']
+
+/** Ledger-generated transaction types, which no account can submit. */
+const PSEUDO_TRANSACTIONS: ReadonlySet<string> = new Set([
+  'EnableAmendment',
+  'SetFee',
+  'UNLModify',
+])
+
+/**
+ * Whether a transaction is one an account can submit (not a pseudo-transaction).
+ *
+ * @param transaction - The transaction to check.
+ * @returns `true` for a submittable transaction.
+ */
+function isSubmittable(
+  transaction: Transaction,
+): transaction is SubmittableTransaction {
+  return !PSEUDO_TRANSACTIONS.has(transaction.TransactionType)
+}
+
+/**
+ * Check a caller-supplied mode. The type already restricts it; this guards
+ * plain-JavaScript callers, for whom a typo would otherwise build a Batch with
+ * no mode flag.
+ *
+ * @param mode - The mode passed to `batch.submit`.
+ * @throws {@link IntentValidationError} if `mode` is not a Batch mode.
+ */
+export function assertBatchMode(mode: string): asserts mode is BatchMode {
+  if (!Object.hasOwn(MODE_FLAGS, mode)) {
+    throw new IntentValidationError(
+      `Unknown Batch mode '${mode}'. Use one of: ${Object.keys(MODE_FLAGS).join(', ')}.`,
+    )
+  }
+}
+
+/**
+ * Check the number of operations against the ledger's limits, so a Batch that
+ * can never be accepted fails here with the count instead of on submission.
+ *
+ * @param count - The number of operations given.
+ * @throws {@link IntentValidationError} if there are fewer than 2 or more than 8.
+ */
+export function assertOperationCount(count: number): void {
+  if (count < MIN_BATCH_OPERATIONS || count > MAX_BATCH_OPERATIONS) {
+    throw new IntentValidationError(
+      `A Batch takes ${MIN_BATCH_OPERATIONS} to ${MAX_BATCH_OPERATIONS} operations; got ${count}.`,
+    )
+  }
+}
+
+/**
+ * Mark a built transaction as an inner Batch transaction. The network fields an
+ * inner transaction needs (sequence, zero fee, empty signing key) are filled by
+ * the ledger's autofill once the whole Batch is assembled.
+ *
+ * @param transaction - The transaction a write method built.
+ * @returns A copy carrying the `tfInnerBatchTxn` flag.
+ * @throws {@link IntentValidationError} if the transaction is itself a Batch,
+ * or is not one an account can submit.
+ */
+export function toInnerTransaction(transaction: Transaction): InnerTransaction {
+  if (transaction.TransactionType === 'Batch') {
+    throw new IntentValidationError('A Batch cannot contain another Batch.')
+  }
+  if (!isSubmittable(transaction)) {
+    throw new IntentValidationError(
+      `A Batch cannot contain a ${transaction.TransactionType} transaction.`,
+    )
+  }
+  /* eslint-disable no-bitwise -- combining ledger flag bits; `>>> 0` keeps the result unsigned */
+  const flags =
+    (convertTxFlagsToNumber(transaction) | GlobalFlags.tfInnerBatchTxn) >>> 0
+  /* eslint-enable no-bitwise */
+  return { ...transaction, Flags: flags }
+}
+
+/**
+ * Assemble the outer Batch transaction around its inner transactions.
+ *
+ * @param mode - The Batch mode.
+ * @param account - The submitting account's address.
+ * @param inners - The inner transactions, in execution order.
+ * @returns The outer Batch, ready for autofill.
+ */
+export function buildBatch(
+  mode: BatchMode,
+  account: string,
+  inners: readonly InnerTransaction[],
+): Batch {
+  return {
+    TransactionType: 'Batch',
+    Account: account,
+    Flags: MODE_FLAGS[mode],
+    RawTransactions: inners.map((inner) => ({ RawTransaction: inner })),
+  }
+}
+
+/**
+ * The accounts that must co-sign a Batch, following the ledger's rule: every
+ * account that authorizes an inner transaction (its `Delegate` when one is set,
+ * otherwise its `Account`) and every `Counterparty`, except the submitting
+ * account, which signs the outer transaction instead.
+ *
+ * @param account - The submitting account's address.
+ * @param inners - The inner transactions.
+ * @returns The distinct co-signer addresses, in first-appearance order.
+ */
+export function requiredBatchSigners(
+  account: string,
+  inners: readonly InnerTransaction[],
+): string[] {
+  const required = new Set<string>()
+  for (const inner of inners) {
+    required.add(inner.Delegate ?? inner.Account)
+    // `Counterparty` exists only on some transaction types.
+    const counterparty: unknown = Reflect.get(inner, 'Counterparty')
+    if (typeof counterparty === 'string') {
+      required.add(counterparty)
+    }
+  }
+  required.delete(account)
+  return Array.from(required)
+}

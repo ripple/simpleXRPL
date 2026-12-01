@@ -81,14 +81,18 @@ export class XrplLedger implements LedgerPort {
    * Fill network-derived fields via the client's autofill.
    *
    * @param tx - The transaction to complete.
+   * @param signersCount - Extra signatures the fee must cover (Batch co-signers).
    * @returns The autofilled transaction.
    */
-  public async autofill(tx: Transaction): Promise<Transaction> {
+  public async autofill(
+    tx: Transaction,
+    signersCount?: number,
+  ): Promise<Transaction> {
     await this.connect()
     // The SDK only ever autofills submittable transactions (verticals never
     // build pseudo-transactions); narrow for the client's stricter parameter.
     // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- narrow to SubmittableTransaction
-    return this.client.autofill(tx as SubmittableTransaction)
+    return this.client.autofill(tx as SubmittableTransaction, signersCount)
   }
 
   /**

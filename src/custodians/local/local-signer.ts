@@ -1,9 +1,10 @@
-import { Wallet } from 'xrpl'
-import type { Transaction } from 'xrpl'
+import { Wallet, signMultiBatch } from 'xrpl'
+import type { BatchSigner, Transaction } from 'xrpl'
 
 import type {
   Account,
   AccountRef,
+  BatchSignRequest,
   Custodian,
   CustodianKind,
   SignedEnvelope,
@@ -270,6 +271,28 @@ export class LocalSigner implements Custodian {
       poll: async (): Promise<SubmissionResult> => result,
       wait: async (): Promise<SubmissionResult> => result,
     }
+  }
+
+  /**
+   * Co-sign a multi-account Batch for one of this signer's accounts.
+   *
+   * @param request - The autofilled Batch and the account to sign for.
+   * @returns The account's `BatchSigner` entry.
+   * @throws {@link AccountNotFoundError} if this signer does not hold the account.
+   */
+  public async signBatch(request: BatchSignRequest): Promise<BatchSigner> {
+    const { address } = request.account
+    // The client library writes the signature onto the Batch it is given; sign
+    // a copy so the caller's transaction is left as it was.
+    const copy = structuredClone(request.batch)
+    signMultiBatch(this.walletFor(address), copy, { batchAccount: address })
+    const signature = copy.BatchSigners?.at(0)
+    if (signature === undefined) {
+      throw new SimpleXRPLError(
+        `Batch co-signing for ${address} produced no signature`,
+      )
+    }
+    return signature
   }
 
   private walletFor(address: string): Wallet {

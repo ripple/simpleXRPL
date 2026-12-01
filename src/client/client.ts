@@ -1,3 +1,4 @@
+import { Batch } from '../batch/index.js'
 import { LocalSigner } from '../custodians/local/index.js'
 import { RippleCustody } from '../custodians/ripple/index.js'
 import type { Account, AccountSelector, Custodian } from '../domain/index.js'
@@ -95,6 +96,9 @@ export class SimpleXRPLClient implements SubmissionHost {
   /** Account settings, regular key, and deposit preauthorization. */
   public readonly account: AccountVertical
 
+  /** Several operations submitted as one Batch transaction. */
+  public readonly batch: Batch
+
   /** Read-only observation of custodian governance intents (status/await). */
   public readonly intent: IntentInspector
 
@@ -130,6 +134,7 @@ export class SimpleXRPLClient implements SubmissionHost {
     this.credential = new Credential(this)
     this.domain = new Domain(this)
     this.account = new AccountVertical(this)
+    this.batch = new Batch(this)
     this.intent = new IntentInspector(this.signers)
     if (state.primarySigner instanceof RippleCustody) {
       const custody = state.primarySigner

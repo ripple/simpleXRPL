@@ -1,5 +1,11 @@
-import type { Account, AccountSelector } from '../domain/index.js'
+import type {
+  Account,
+  AccountSelector,
+  SubmissionResult,
+} from '../domain/index.js'
 import type { LedgerPort } from '../ports/index.js'
+
+import type { SubmitRequest } from './pipeline.js'
 
 /**
  * The subset of the client the pipeline depends on. `SimpleXRPLClient`
@@ -38,4 +44,18 @@ export interface SubmissionHost {
    * @returns The MPT issuance ID, or an empty string on timeout.
    */
   pollMptIssuanceId?: (intentId: string) => Promise<string>
+
+  /**
+   * Capture mode. When set, a write records its fully built, validated
+   * submission here instead of signing and submitting it, and receives the
+   * returned placeholder in place of a real result.
+   *
+   * `Batch` uses this to collect inner transactions from the verticals' own
+   * write methods, so a batched operation is built and validated by exactly
+   * the code that would have submitted it on its own.
+   *
+   * @param request - The submission the write would have made.
+   * @returns A placeholder result; nothing was submitted.
+   */
+  capture?: (request: SubmitRequest) => SubmissionResult
 }

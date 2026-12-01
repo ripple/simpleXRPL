@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
-import { encode, encodeForSigning, hashes } from 'xrpl'
-import type { Transaction } from 'xrpl'
+import { encode, encodeForSigning, encodeForSigningBatch, hashes } from 'xrpl'
+import type { Batch, BatchSigner, Transaction } from 'xrpl'
 
 import type { SignedEnvelope } from '../../domain/index.js'
 
@@ -152,4 +152,65 @@ export async function signTransactionExternally(
       : await secp256k1Signature(signingDataHex, port)
   const txBlob = encode({ ...toSign, TxnSignature: txnSignature })
   return { txBlob, hash: hashes.hashSignedTx(txBlob) }
+}
+
+/** Inputs for {@link signBatchExternally}. */
+export interface SignBatchExternallyOptions {
+  /** The autofilled Batch (its sequence and inner transactions final). */
+  readonly batch: Batch
+
+  /** The inner-transaction account this signature is for. */
+  readonly batchAccount: string
+
+  /** The signer's public key (compressed, hex). */
+  readonly publicKeyHex: string
+
+  /** The external signer. */
+  readonly port: ExternalSignerPort
+}
+
+/**
+ * Co-sign a multi-account Batch with an external signer.
+ *
+ * A co-signer does not sign the Batch transaction itself. It signs a dedicated
+ * payload naming the outer account and its sequence, the Batch flags, the hash
+ * of every inner transaction and the account it signs for (Batch v1.1). The
+ * payload is encoded by the client library; only the signing is external.
+ *
+ * @param options - The Batch, the account to sign for, and the signer.
+ * @returns The account's `BatchSigner` entry.
+ */
+export async function signBatchExternally(
+  options: SignBatchExternallyOptions,
+): Promise<BatchSigner> {
+  const { batch, batchAccount, publicKeyHex, port } = options
+  const payload = {
+    account: batch.Account,
+    // A ticketed Batch has Sequence 0 and is bound by its TicketSequence.
+    sequence:
+      batch.Sequence === undefined || batch.Sequence === 0
+        ? (batch.TicketSequence ?? 0)
+        : batch.Sequence,
+    flags: batch.Flags,
+    txIDs: batch.RawTransactions.map((raw) =>
+      hashes.hashSignedTx(raw.RawTransaction),
+    ),
+    batchAccount,
+  }
+  /* eslint-disable @typescript-eslint/consistent-type-assertions -- typed as a transaction, but takes these payload fields */
+  const signingDataHex = encodeForSigningBatch(
+    payload as unknown as Transaction,
+  )
+  /* eslint-enable @typescript-eslint/consistent-type-assertions */
+  const txnSignature =
+    port.algorithm === 'ed25519'
+      ? await ed25519Signature(signingDataHex, port)
+      : await secp256k1Signature(signingDataHex, port)
+  return {
+    BatchSigner: {
+      Account: batchAccount,
+      SigningPubKey: publicKeyHex,
+      TxnSignature: txnSignature,
+    },
+  }
 }

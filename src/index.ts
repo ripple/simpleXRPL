@@ -36,6 +36,7 @@ export * from './amount/index.js'
 
 // Verticals (business-intent operations), e.g. `client.xrp.transfer`, `IOU.issue`.
 export * from './verticals/index.js'
+export * from './batch/index.js'
 
 // Production ledger port.
 export * from './ledger/index.js'
