@@ -104,7 +104,7 @@ The workflow needs these repository secrets:
 | `CUSTODY_SPEC_GITLAB_TOKEN` | GitLab token that can read the Custody docs project (`read_api`, or `read_repository` with `CUSTODY_SPEC_GITLAB_REF` set) |
 | `CUSTODY_SPEC_GITLAB_PROJECT` | That project's path (`group/.../project`), kept out of this repo |
 | `CUSTODY_SPEC_GITLAB_REF` | Optional. The docs branch to read; when set, a token with only `read_repository` is enough |
-| `SPEC_UPDATE_PR_TOKEN` | Optional. PRs opened with the default `GITHUB_TOKEN` don't trigger CI; a token with contents + pull-requests write makes CI run on the PR |
+| `SPEC_UPDATE_PR_TOKEN` | Optional. PRs opened with the default `GITHUB_TOKEN` don't trigger CI; a GitHub App token with contents + pull-requests write makes CI run on the PR. A personal access token also works, but leaves the PR's commit unsigned |
 
 ### Updating by hand
 
