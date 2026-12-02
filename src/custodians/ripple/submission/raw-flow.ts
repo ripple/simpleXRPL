@@ -5,7 +5,11 @@ import type {
   SubmissionContext,
   TransactorType,
 } from '../../../domain/index.js'
-import { CustodyApiError, SignerCapabilityError } from '../../../errors.js'
+import {
+  CustodyApiError,
+  IntentPendingError,
+  SignerCapabilityError,
+} from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 import { pollDelayMs, sleep } from '../../poll-schedule.js'
 import type { PollSchedule } from '../../poll-schedule.js'
@@ -154,23 +158,34 @@ async function readManifestSignature(
   return value.signature
 }
 
+/** Which manifest to read, and how long to wait for its signature. */
+export interface ManifestSignatureRequest {
+  /** The Custody account UUID that signs it. */
+  readonly accountId: string
+  /** The manifest id (the envelope's own id). */
+  readonly manifestId: string
+  /** How long to wait for the signature; a minute when omitted. */
+  readonly timeoutMs?: number
+}
+
 /**
  * Fetch an executed manifest's raw signature, waiting for the vault to produce
  * it: the intent reports `Executed` before the signature is stored.
  *
  * @param state - The custodian's construction state.
- * @param accountId - The Custody account UUID that signed it.
- * @param manifestId - The manifest id (the envelope's own id).
+ * @param request - The account, the manifest and the time to wait.
  * @returns The signature, base64-encoded.
- * @throws {@link SignerCapabilityError} if Custody returned no raw signature
- * in time.
+ * @throws {@link IntentPendingError} if the signature is still not there when
+ * the wait ends; the manifest intent can be read again later.
+ * @throws {@link SignerCapabilityError} if the manifest holds something other
+ * than a raw signature.
  */
 export async function fetchManifestSignature(
   state: RippleCustodyState,
-  accountId: string,
-  manifestId: string,
+  request: ManifestSignatureRequest,
 ): Promise<string> {
-  const deadline = Date.now() + SIGNATURE_TIMEOUT_MS
+  const { accountId, manifestId } = request
+  const deadline = Date.now() + (request.timeoutMs ?? SIGNATURE_TIMEOUT_MS)
   for (let attempt = 0; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop -- sequential polling
     const signature = await readManifestSignature(state, accountId, manifestId)
@@ -179,8 +194,10 @@ export async function fetchManifestSignature(
     }
     const delay = pollDelayMs(attempt, SIGNATURE_SCHEDULE)
     if (Date.now() + delay >= deadline) {
-      throw new SignerCapabilityError(
-        `RippleCustody did not return a raw signature for manifest '${manifestId}'.`,
+      throw new IntentPendingError(
+        manifestId,
+        'ripple-custody',
+        'Executed, signature not available yet',
       )
     }
     // eslint-disable-next-line no-await-in-loop -- sequential polling
@@ -215,10 +232,10 @@ export async function signRawTransaction(
     intentId: manifestId,
     timeoutMs: ctx.timeoutMs ?? state.defaultTimeoutMs,
   })
-  const signatureBase64 = await fetchManifestSignature(
-    state,
+  const signatureBase64 = await fetchManifestSignature(state, {
     accountId,
     manifestId,
-  )
+    timeoutMs: ctx.timeoutMs ?? state.defaultTimeoutMs,
+  })
   return assembleSignedTransaction(preparedTx, signatureBase64)
 }

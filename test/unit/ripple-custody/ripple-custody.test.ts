@@ -451,6 +451,17 @@ describe('RippleCustody.sign', () => {
     expect(envelope.txBlob).toBeTruthy()
   })
 
+  it('reports the manifest as pending when the signature does not arrive in time', async () => {
+    const { custody } = await makeCustody(
+      { manifestGet: () => status(404, {}) },
+      { allowRawSigning: true },
+    )
+
+    await expect(
+      custody.sign(OFFER_CANCEL_TX, makeContext(custody, { timeoutMs: 1 })),
+    ).rejects.toThrow(IntentPendingError)
+  })
+
   it('runs a dry-run before the real intent, and skips submission on failure', async () => {
     const { custody, http } = await makeCustody(
       {

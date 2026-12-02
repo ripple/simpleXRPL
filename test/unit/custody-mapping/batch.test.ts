@@ -4,6 +4,7 @@ import type { Batch } from 'xrpl'
 import {
   batchCustomProperties,
   buildBatchOperation,
+  describeOperations,
   executionModeOf,
   toBatchInnerOperation,
 } from '../../../src/custodians/ripple/mapping/batch.js'
@@ -126,7 +127,7 @@ describe('toBatchInnerOperation', () => {
     )
   })
 
-  it.each(['Memos', 'SourceTag', 'Delegate', 'TicketSequence'])(
+  it.each(['Memos', 'SourceTag', 'Delegate', 'Counterparty', 'TicketSequence'])(
     'refuses an inner transaction that sets %s, which an entry cannot carry',
     (field) => {
       const inner = payment(SUBMITTER, { [field]: 1 })
@@ -245,6 +246,16 @@ describe('batchCustomProperties', () => {
       account: SUBMITTER,
       executionMode: 'AllOrNothing',
       operations: `Payment (${SUBMITTER}), Payment (${OTHER})`,
+      operation1: `Payment from ${SUBMITTER}, destination ${DESTINATION}, amount 1000 drops`,
+      operation2: `Payment from ${OTHER}, destination ${DESTINATION}, amount 1000 drops`,
+    })
+  })
+
+  it('can describe one account’s operations only, keeping their positions', () => {
+    expect(
+      describeOperations(batchOf([payment(SUBMITTER), payment(OTHER)]), OTHER),
+    ).toEqual({
+      operation2: `Payment from ${OTHER}, destination ${DESTINATION}, amount 1000 drops`,
     })
   })
 })

@@ -137,8 +137,8 @@ reject the option.
 
 `client.batch.submit` works from a Ripple Custody account on an instance that
 has the Batch operation. No official release has it yet, only pre-release
-builds; on any other instance the call throws `UnsupportedInVersionError` before
-anything is sent.
+builds; on an instance whose version is known to lack it, the call throws
+`UnsupportedInVersionError` before anything is sent.
 
 ```ts
 const result = await client.batch.submit('allOrNothing', (op) => [

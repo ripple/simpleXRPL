@@ -1,4 +1,9 @@
-import { decodeAccountID, encodeForSigningBatch, hashes } from 'xrpl'
+import {
+  decodeAccountID,
+  encodeForSigningBatch,
+  hashes,
+  verifyKeypairSignature,
+} from 'xrpl'
 import type { Batch, BatchSigner } from 'xrpl'
 
 import type { Account, BatchSignRequest } from '../../../domain/index.js'
@@ -10,6 +15,7 @@ import {
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 import type { RippleCustodyState } from '../construction.js'
+import { describeOperations } from '../mapping/batch.js'
 import { buildSignManifestIntentBody } from '../mapping/manifest-envelope.js'
 
 import { resolveSigningPublicKey } from './account-key.js'
@@ -230,14 +236,15 @@ export interface CosignBatchOptions {
  * sign its Batch co-signing payload.
  *
  * @param options - The state, the request and the account id.
+ * @param payload - The co-signing payload, hex.
  * @returns The signed intent body.
  */
 async function buildCosignManifest(
   options: CosignBatchOptions,
+  payload: string,
 ): ReturnType<typeof buildSignManifestIntentBody> {
   const { state, request, accountId } = options
   const { batch, account } = request
-  const payload = batchSigningPayload(batch, account.address)
   return buildSignManifestIntentBody(
     state.intentSigner,
     {
@@ -246,6 +253,8 @@ async function buildCosignManifest(
       account: account.address,
       submitter: batch.Account,
       operations: String(batch.RawTransactions.length),
+      // What this account's signature authorizes: its own operations.
+      ...describeOperations(batch, account.address),
     },
     {
       domainId: state.domainId,
@@ -254,6 +263,59 @@ async function buildCosignManifest(
       ledgerId: account.ledgerId,
       preimageBase64: Buffer.from(payload, 'hex').toString('base64'),
     },
+  )
+}
+
+/**
+ * Whether a signature over a payload verifies against a public key. A
+ * signature too malformed to check counts as not verifying.
+ *
+ * @param payload - The signed bytes, hex.
+ * @param signature - The signature, hex.
+ * @param publicKey - The signer's public key, hex.
+ * @returns `true` only for a valid signature.
+ */
+function isValidSignature(
+  payload: string,
+  signature: string,
+  publicKey: string,
+): boolean {
+  try {
+    return verifyKeypairSignature(payload, signature, publicKey)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Have a Custody account's key sign a co-signing payload: propose the manifest
+ * intent, wait for it to execute, then wait for the vault's signature.
+ *
+ * @param options - The state, the request and the account id.
+ * @param payload - The co-signing payload, hex.
+ * @returns The signature, uppercase hex.
+ */
+async function signThroughManifest(
+  options: CosignBatchOptions,
+  payload: string,
+): Promise<string> {
+  const { state, accountId } = options
+  const body = await buildCosignManifest(options, payload)
+  await state.client.post('/v1/intents', body)
+
+  const manifestId = body.request.id
+  await pollIntentUntilExecuted({
+    client: state.client,
+    domainId: state.domainId,
+    intentId: manifestId,
+    timeoutMs: state.defaultTimeoutMs,
+  })
+  return base64ToUpperHex(
+    await fetchManifestSignature(state, {
+      accountId,
+      manifestId,
+      timeoutMs: state.defaultTimeoutMs,
+    }),
   )
 }
 
@@ -292,22 +354,21 @@ export async function cosignBatchWithManifest(
     state.domainId,
     accountId,
   )
-  const body = await buildCosignManifest(options)
-  await state.client.post('/v1/intents', body)
-
-  const manifestId = body.request.id
-  await pollIntentUntilExecuted({
-    client: state.client,
-    domainId: state.domainId,
-    intentId: manifestId,
-    timeoutMs: state.defaultTimeoutMs,
-  })
-  const signature = await fetchManifestSignature(state, accountId, manifestId)
+  const payload = batchSigningPayload(request.batch, account.address)
+  const signature = await signThroughManifest(options, payload)
+  // Check it here, before a governed Batch intent is spent on a signature the
+  // ledger would refuse.
+  if (!isValidSignature(payload, signature, signingPubKey)) {
+    throw new SignerCapabilityError(
+      `Ripple Custody returned a co-signature for ${account.address} that ` +
+        'does not verify against its public key. Nothing was proposed.',
+    )
+  }
   return {
     BatchSigner: {
       Account: account.address,
       SigningPubKey: signingPubKey,
-      TxnSignature: base64ToUpperHex(signature),
+      TxnSignature: signature,
     },
   }
 }

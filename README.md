@@ -89,8 +89,9 @@ result.intent.steps // one per operation: hash, result, applied
   don't see what an earlier operation in the same Batch will change. For
   example, `token.destroy` is refused while tokens are outstanding, even if an
   earlier operation claws them back.
-- **Signers:** accounts held by a local or external (KMS/HSM) signer, and
-  Ripple Custody accounts on an instance that has the Batch operation (see
+- **Signers:** accounts held by a local or external (KMS/HSM) signer. A Ripple
+  Custody account can submit a Batch on an instance that has the Batch
+  operation, and can co-sign one on any instance with `allowRawSigning` (see
   [Batch in the Custody guide](./docs/ripple-custody.md#batch)). Palisade
   accounts can't submit or co-sign a Batch yet.
 

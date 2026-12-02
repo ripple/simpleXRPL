@@ -23,6 +23,7 @@ import {
   SimpleXRPLError,
   XrpldSubmitError,
 } from '../../errors.js'
+import type { LedgerPort } from '../../ports/index.js'
 import {
   assertOnLedgerSuccess,
   engineResultOf,
@@ -49,6 +50,7 @@ import type {
 import { buildProposeIntentBody } from './mapping/envelope.js'
 import { NATIVE_XRPL_TRANSACTORS } from './mapping/xrpl-operations.js'
 import { cosignBatchWithManifest } from './submission/batch-cosign.js'
+import { assertBatchCanStillLand } from './submission/batch-expiry.js'
 import { proposeBatchIntent } from './submission/batch-flow.js'
 import { maybeDryRun } from './submission/dry-run.js'
 import { createCustodyIntentHandle } from './submission/intent-handle.js'
@@ -334,7 +336,18 @@ export class RippleCustody implements Custodian, IntentObserver {
       intentId,
       context,
       true,
-    )
+    ).catch(async (error: unknown) => {
+      if (error instanceof IntentPendingError) {
+        // Tell a Batch that is merely slow from one that can never land.
+        await assertBatchCanStillLand({
+          state: this.state,
+          intentId,
+          account: context.account.address,
+          ledger: context.ledger,
+        })
+      }
+      throw error
+    })
     return {
       source: 'custody',
       response: executed,
@@ -369,17 +382,25 @@ export class RippleCustody implements Custodian, IntentObserver {
    * @param intentId - The intent/order ID to look up.
    * @param timeoutMs - How long to poll (defaults to the custodian's configured
    *   intent timeout).
+   * @param ledger - When given, a transaction Custody marks as replaced is
+   *   checked against the ledger before it is counted out.
    * @returns The on-chain result once confirmed, or `undefined` on timeout.
    */
   public async pollTransactionOnChain(
     intentId: string,
     timeoutMs?: number,
+    ledger?: LedgerPort,
   ): Promise<OnChainResult | undefined> {
     return pollTxOnChain({
       client: this.state.client,
       domainId: this.state.domainId,
       intentId,
       timeoutMs: timeoutMs ?? this.state.defaultTimeoutMs,
+      isValidatedOnLedger:
+        ledger === undefined
+          ? undefined
+          : async (txHash): Promise<boolean> =>
+              isValidatedOnLedger(ledger, txHash),
     })
   }
 

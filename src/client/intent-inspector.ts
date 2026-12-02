@@ -11,6 +11,7 @@ import type {
   SubmissionResult,
 } from '../domain/index.js'
 import { SimpleXRPLError } from '../errors.js'
+import type { LedgerPort } from '../ports/index.js'
 
 /**
  * Narrow a custodian to one that can observe governance intents.
@@ -40,14 +41,17 @@ function isIntentObserver(
 export class IntentInspector {
   private readonly observers: ReadonlyArray<Custodian & IntentObserver>
   private readonly custodyObserver: RippleCustody | undefined
+  private readonly ledger: LedgerPort | undefined
 
   /**
    * Construct an intent inspector over the client's signers.
    *
    * @param signers - The client's registered custodians; those that can
+   * @param ledger - The ledger, used to confirm what Custody reports.
    * observe governance intents (Ripple Custody) are retained.
    */
-  public constructor(signers: readonly Custodian[]) {
+  public constructor(signers: readonly Custodian[], ledger?: LedgerPort) {
+    this.ledger = ledger
     this.observers = signers.filter(isIntentObserver)
     this.custodyObserver = signers.find(
       (s): s is RippleCustody => s instanceof RippleCustody,
@@ -142,7 +146,11 @@ export class IntentInspector {
         'awaitOnChain requires a RippleCustody signer; add one to the client to use client.intent.awaitOnChain.',
       )
     }
-    return this.custodyObserver.pollTransactionOnChain(intentId, timeoutMs)
+    return this.custodyObserver.pollTransactionOnChain(
+      intentId,
+      timeoutMs,
+      this.ledger,
+    )
   }
 
   /**

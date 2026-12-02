@@ -135,7 +135,11 @@ export const BATCH_NOT_APPLIED = 'notApplied'
 
 /** What happened to one inner transaction of a Batch. */
 export interface BatchStep {
-  /** The inner transaction's hash (known before the Batch is submitted). */
+  /**
+   * The inner transaction's hash. Known before the Batch is submitted when the
+   * SDK assembles it; read from the ledger afterwards when a backend such as
+   * Ripple Custody builds the Batch itself.
+   */
   readonly hash: string
 
   /** Its transaction type, e.g. `Payment`. */

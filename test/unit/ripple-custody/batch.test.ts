@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { sign } from 'ripple-keypairs'
 import {
   BatchFlags,
+  ECDSA,
   GlobalFlags,
   Wallet,
   decodeAccountID,
@@ -54,7 +56,9 @@ import {
 
 const SUBMITTER = Wallet.generate().classicAddress
 const SUBMITTER_ID = 'acc-1'
-const CUSTODY_COSIGNER = Wallet.generate().classicAddress
+// A real key, so the co-signature Custody "returns" can be verified.
+const CUSTODY_WALLET = Wallet.generate(ECDSA.secp256k1)
+const CUSTODY_COSIGNER = CUSTODY_WALLET.classicAddress
 const CUSTODY_COSIGNER_ID = 'acc-2'
 const DESTINATION = Wallet.generate().classicAddress
 const INTENT_ID = '0199aaaa-0000-7000-8000-000000000001'
@@ -62,9 +66,7 @@ const OUTER_HASH = 'B'.repeat(64)
 const OUTER_SEQUENCE = 10
 const COSIGNER_SEQUENCE = 50
 
-/** A public key already in XRPL's compressed form. */
-const CUSTODY_PUBLIC_KEY = `02${'11'.repeat(32)}`.toUpperCase()
-const MANIFEST_SIGNATURE = 'c0ffee'
+const CUSTODY_PUBLIC_KEY = CUSTODY_WALLET.publicKey
 
 /**
  * Read one of the vendored Custody specs.
@@ -80,7 +82,33 @@ function specOf(...path: string[]): Record<string, unknown> {
 
 // A pre-release spec that has the Batch operation, and an official one without.
 const BATCH_SPEC = specOf('devbox', 'cmpt', 'public.json')
-const OFFICIAL_SPEC = specOf('official', 'public.json')
+
+/**
+ * The same spec with the Batch operation taken out: what an instance without
+ * Batch serves. Built here so the test does not depend on which release first
+ * ships it.
+ *
+ * @returns The document.
+ */
+function specWithoutBatch(): Record<string, unknown> {
+  const spec = structuredClone(BATCH_SPEC) as {
+    components: {
+      schemas: Record<
+        string,
+        {
+          oneOf?: Array<{ $ref?: string }>
+          discriminator?: { mapping?: Record<string, string> }
+        }
+      >
+    }
+  }
+  const union = spec.components.schemas.Core_XrplOperation
+  union.oneOf = union.oneOf?.filter(
+    (member) => !(member.$ref ?? '').endsWith('Core_XrplOperation_Batch'),
+  )
+  delete union.discriminator?.mapping?.Batch
+  return spec
+}
 
 type Inner = Batch['RawTransactions'][number]['RawTransaction']
 
@@ -211,6 +239,9 @@ interface Routes {
 
   /** A failure Custody records on the Batch transaction. */
   failure?: string
+
+  /** The signature a co-sign manifest carries, hex. */
+  manifestSignature?: string
 }
 
 /** The parsed bodies of the requests a test asserts on. */
@@ -291,7 +322,9 @@ function buildHttp(routes: Routes, recorded: Recorded): FakeHttpPort {
       return ok(
         apiManifestBody(
           'manifest',
-          Buffer.from(MANIFEST_SIGNATURE, 'hex').toString('base64'),
+          Buffer.from(routes.manifestSignature ?? 'c0ffee', 'hex').toString(
+            'base64',
+          ),
         ),
       )
     }
@@ -523,7 +556,7 @@ describe('RippleCustody.submitBatch with only the submitter’s operations', () 
 
   it('refuses up front on an instance with no Batch operation', async () => {
     const { custody, recorded, request } = await makeHarness({
-      spec: OFFICIAL_SPEC,
+      spec: specWithoutBatch(),
     })
 
     await expect(custody.submitBatch(request(batch))).rejects.toThrow(
@@ -849,8 +882,13 @@ describe('RippleCustody.submitBatch with another account’s operation', () => {
 
   it('has a Custody account co-sign through a manifest when raw signing is enabled', async () => {
     const batch = batchOf([payment(SUBMITTER), payment(CUSTODY_COSIGNER)])
+    const payload = batchSigningPayload(fill(batch), CUSTODY_COSIGNER)
+    const signature = sign(payload, CUSTODY_WALLET.privateKey)
     const { custody, recorded, request } = await makeHarness(
-      { dryRun: () => ok(dryRunBody([signerEntry(batch, CUSTODY_COSIGNER)])) },
+      {
+        dryRun: () => ok(dryRunBody([signerEntry(batch, CUSTODY_COSIGNER)])),
+        manifestSignature: signature,
+      },
       { allowRawSigning: true },
     )
     const cosigner: Account = {
@@ -871,20 +909,42 @@ describe('RippleCustody.submitBatch with another account’s operation', () => {
       ledgerId: 'xrpl-1',
       content: {
         type: 'Unsafe',
-        value: Buffer.from(
-          batchSigningPayload(fill(batch), CUSTODY_COSIGNER),
-          'hex',
-        ).toString('base64'),
+        value: Buffer.from(payload, 'hex').toString('base64'),
+      },
+      // The approver sees what this account's signature authorizes.
+      customProperties: {
+        operation2: `Payment from ${CUSTODY_COSIGNER}, destination ${DESTINATION}, amount 1000 drops`,
       },
     })
+    expect(manifest.customProperties.operation1).toBeUndefined()
     expect(manifest.id).not.toBe(INTENT_ID)
     expect(operationOf(recorded.intents[1]).batchSigners).toEqual([
       {
         participant: { type: 'Address', address: CUSTODY_COSIGNER },
         publicKey: CUSTODY_PUBLIC_KEY,
-        signature: MANIFEST_SIGNATURE.toUpperCase(),
+        signature: signature.toUpperCase(),
       },
     ])
+  })
+
+  it('refuses a Custody co-signature that does not verify, before proposing the Batch', async () => {
+    const batch = batchOf([payment(SUBMITTER), payment(CUSTODY_COSIGNER)])
+    const { custody, recorded, request } = await makeHarness(
+      { dryRun: () => ok(dryRunBody([signerEntry(batch, CUSTODY_COSIGNER)])) },
+      { allowRawSigning: true },
+    )
+    const cosigner: Account = {
+      address: CUSTODY_COSIGNER,
+      custodianRef: CUSTODY_COSIGNER_ID,
+      ledgerId: 'xrpl-1',
+      signer: custody,
+    }
+
+    await expect(
+      custody.submitBatch(request(batch, [cosigner])),
+    ).rejects.toThrow(/does not verify/u)
+    // Only the manifest was posted.
+    expect(recorded.intents).toHaveLength(1)
   })
 })
 

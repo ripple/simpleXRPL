@@ -224,18 +224,23 @@ async function landedThoughReplaced(
   return undefined
 }
 
+/** What the order's current attempt amounts to. */
+interface Verdict {
+  /** Set once the attempt is confirmed on the ledger. */
+  readonly result?: OnChainResult
+  /** Set when the attempt will never confirm: why. */
+  readonly dead?: string
+}
+
 /**
  * Decide what the order's current attempt means.
  *
  * @param tx - The current attempt.
  * @param options - The poll options.
- * @returns The on-chain outcome once confirmed, or `undefined` while in flight.
- * @throws {@link IntentValidationError} if the attempt will never confirm.
+ * @returns The on-chain result, the reason it is dead, or neither while in
+ * flight.
  */
-function settle(
-  tx: ApiTransaction,
-  options: PollTransactionOptions,
-): OnChainResult | undefined {
+function settle(tx: ApiTransaction, options: PollTransactionOptions): Verdict {
   const confirmed = tx.ledgerTransactionData?.ledgerStatus === 'Confirmed'
   // Check for a dead outcome *before* honoring `Confirmed`: Custody can mark a
   // transaction `Confirmed` (it reached the ledger) while also recording a
@@ -244,13 +249,51 @@ function settle(
   const readFromLedger = confirmed && (options.outcomeReadFromLedger ?? false)
   const dead = readFromLedger ? undefined : deadReason(tx)
   if (dead !== undefined) {
+    return { dead }
+  }
+  return confirmed ? { result: toOnChainResult(tx) } : {}
+}
+
+/**
+ * Read the order's attempts once and say where it stands.
+ *
+ * Attempts other than the current one are those Custody marked `Replaced`.
+ * When there is no current attempt, or the current one is dead, they are
+ * checked against the ledger first: one of them having landed is the order's
+ * real outcome, whatever Custody recorded afterwards.
+ *
+ * @param items - The order's transactions.
+ * @param options - The poll options.
+ * @returns The on-chain result, or `undefined` while still in flight.
+ * @throws {@link IntentValidationError} if the order will never confirm.
+ */
+async function evaluate(
+  items: readonly ApiTransaction[],
+  options: PollTransactionOptions,
+): Promise<OnChainResult | undefined> {
+  const tx = currentTransaction(items)
+  const verdict = tx === undefined ? {} : settle(tx, options)
+  if (verdict.result !== undefined) {
+    return verdict.result
+  }
+  const check = options.isValidatedOnLedger
+  if (check !== undefined && (tx === undefined || verdict.dead !== undefined)) {
+    const landed = await landedThoughReplaced(
+      items.filter((item) => item !== tx),
+      check,
+    )
+    if (landed !== undefined) {
+      return toOnChainResult(landed)
+    }
+  }
+  if (verdict.dead !== undefined) {
     throw new IntentValidationError(
       `Custody transaction for intent ${options.intentId} will not confirm ` +
-        `on-chain (${dead}) — it is terminal. Retry only with a fresh ` +
+        `on-chain (${verdict.dead}) — it is terminal. Retry only with a fresh ` +
         `idempotency key.`,
     )
   }
-  return confirmed ? toOnChainResult(tx) : undefined
+  return undefined
 }
 
 /**
@@ -294,18 +337,8 @@ export async function pollTransactionOnChain(
   for (let attempt = 0; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
     const items = await listOrderTransactions(client, domainId, intentId)
-    const tx = currentTransaction(items)
-    if (tx === undefined && options.isValidatedOnLedger !== undefined) {
-      // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
-      const landed = await landedThoughReplaced(
-        items,
-        options.isValidatedOnLedger,
-      )
-      if (landed !== undefined) {
-        return toOnChainResult(landed)
-      }
-    }
-    const settled = tx === undefined ? undefined : settle(tx, options)
+    // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
+    const settled = await evaluate(items, options)
     if (settled !== undefined) {
       return settled
     }

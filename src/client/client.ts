@@ -151,7 +151,7 @@ export class SimpleXRPLClient implements SubmissionHost {
     this.domain = new Domain(this)
     this.account = new AccountVertical(this)
     this.batch = new Batch(this)
-    this.intent = new IntentInspector(this.signers)
+    this.intent = new IntentInspector(this.signers, this.ledger)
     if (state.primarySigner instanceof RippleCustody) {
       const custody = state.primarySigner
       this.pollMptIssuanceId = async (intentId: string): Promise<string> =>
