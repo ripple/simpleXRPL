@@ -191,6 +191,15 @@ export interface PollTransactionOptions {
    * what landed.
    */
   readonly isValidatedOnLedger?: (txHash: string) => Promise<boolean>
+  /**
+   * Set for a transaction whose own result does not say whether it achieved
+   * its purpose: a Batch, which succeeds on the ledger even when inner
+   * transactions fail. A confirmed transaction is then returned whatever
+   * `failure` Custody recorded on it, and the caller reads the outcome from
+   * the ledger. Without this, a partly failed Batch would be reported as never
+   * confirming, inviting a retry of what already landed.
+   */
+  readonly outcomeReadFromLedger?: boolean
 }
 
 /**
@@ -213,6 +222,35 @@ async function landedThoughReplaced(
     }
   }
   return undefined
+}
+
+/**
+ * Decide what the order's current attempt means.
+ *
+ * @param tx - The current attempt.
+ * @param options - The poll options.
+ * @returns The on-chain outcome once confirmed, or `undefined` while in flight.
+ * @throws {@link IntentValidationError} if the attempt will never confirm.
+ */
+function settle(
+  tx: ApiTransaction,
+  options: PollTransactionOptions,
+): OnChainResult | undefined {
+  const confirmed = tx.ledgerTransactionData?.ledgerStatus === 'Confirmed'
+  // Check for a dead outcome *before* honoring `Confirmed`: Custody can mark a
+  // transaction `Confirmed` (it reached the ledger) while also recording a
+  // `failure` on it. A recorded failure wins, unless the caller reads the
+  // outcome from the ledger itself.
+  const readFromLedger = confirmed && (options.outcomeReadFromLedger ?? false)
+  const dead = readFromLedger ? undefined : deadReason(tx)
+  if (dead !== undefined) {
+    throw new IntentValidationError(
+      `Custody transaction for intent ${options.intentId} will not confirm ` +
+        `on-chain (${dead}) — it is terminal. Retry only with a fresh ` +
+        `idempotency key.`,
+    )
+  }
+  return confirmed ? toOnChainResult(tx) : undefined
 }
 
 /**
@@ -267,21 +305,9 @@ export async function pollTransactionOnChain(
         return toOnChainResult(landed)
       }
     }
-    if (tx !== undefined) {
-      // Check for a dead outcome *before* honoring `Confirmed`: Custody can mark
-      // a transaction `Confirmed` (it reached the ledger) while also recording a
-      // `failure` on it. A recorded failure wins.
-      const dead = deadReason(tx)
-      if (dead !== undefined) {
-        throw new IntentValidationError(
-          `Custody transaction for intent ${intentId} will not confirm ` +
-            `on-chain (${dead}) — it is terminal. Retry only with a fresh ` +
-            `idempotency key.`,
-        )
-      }
-      if (tx.ledgerTransactionData?.ledgerStatus === 'Confirmed') {
-        return toOnChainResult(tx)
-      }
+    const settled = tx === undefined ? undefined : settle(tx, options)
+    if (settled !== undefined) {
+      return settled
     }
 
     const remaining = deadline - Date.now()

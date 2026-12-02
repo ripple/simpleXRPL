@@ -623,6 +623,64 @@ export class BatchSigningMismatchError extends SimpleXRPLError {
 }
 
 /**
+ * An account that had to co-sign a Batch did not: its signer refused, timed
+ * out, or is still waiting for approval.
+ *
+ * The Batch was not proposed and nothing was submitted. An intent id in the
+ * cause refers to the co-signature request, not to the Batch.
+ */
+export class BatchCosignError extends SimpleXRPLError {
+  /** The account whose co-signature is missing. */
+  public readonly account: string
+
+  /**
+   * Construct a BatchCosignError.
+   *
+   * @param account - The co-signing account.
+   * @param cause - Why its signer produced no signature.
+   */
+  public constructor(account: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    super(
+      `${account} did not co-sign this Batch: ${reason} The Batch was not ` +
+        'proposed and nothing was submitted; any intent named here is the ' +
+        'co-signature request, not the Batch.',
+      { cause },
+    )
+    this.account = account
+  }
+}
+
+/**
+ * The Batch found on the ledger for a submission is not the one the caller
+ * described. The usual cause is an idempotency key reused for different
+ * operations: the key resolved to the Batch it first created.
+ *
+ * The Batch named by `txHash` is on the ledger. Its inner results were not
+ * reported, because they do not belong to the operations just passed in.
+ */
+export class BatchMismatchError extends SimpleXRPLError {
+  /** The hash of the Batch that is on the ledger. */
+  public readonly txHash: string | undefined
+
+  /**
+   * Construct a BatchMismatchError.
+   *
+   * @param difference - What differs, in a few words.
+   * @param txHash - The hash of the Batch on the ledger.
+   */
+  public constructor(difference: string, txHash: string | undefined) {
+    super(
+      `The Batch on the ledger for this submission (${txHash ?? 'hash unknown'}) ` +
+        `is not the one described: ${difference}. If the idempotency key was ` +
+        'used before, it resolved to the Batch it first created. Do not read ' +
+        'its results as the outcome of these operations.',
+    )
+    this.txHash = txHash
+  }
+}
+
+/**
  * A Batch was submitted and validated, but the SDK could not read what happened
  * to its inner transactions (the ledger lookups failed or never gave a definite
  * answer).

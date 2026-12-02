@@ -299,8 +299,21 @@ export class RippleCustody implements Custodian, IntentObserver {
    * accounts co-signs, after the bytes Custody presents for signing have been
    * checked against the Batch as described.
    *
+   * Behaviour observed on pre-release Custody builds (December 2026), which
+   * may change before a release:
+   * - A Batch that leaves an inner transaction unapplied (the normal result of
+   *   `onlyOne` and `untilFailure`, and of a failed `allOrNothing`) lands, but
+   *   Custody then counts sequence numbers the ledger never used. The
+   *   account's later Custody transactions fail to broadcast until Custody's
+   *   count and the ledger agree again.
+   * - A Batch co-signed by an account outside Custody that uses an ed25519
+   *   key is accepted but never broadcast, and holds the submitter's sequence
+   *   numbers the same way. Use secp256k1 keys for such co-signers.
+   *
    * @param request - The Batch, its co-signers and the submission context.
    * @returns The outer transaction's result.
+   * @throws {@link BatchCosignError} if a co-signer does not sign; the Batch
+   * is then not proposed.
    * @throws {@link UnsupportedInVersionError} if the instance has no Batch
    * operation (no official release has one yet).
    * @throws {@link SignerCapabilityError} if an inner transaction has no
@@ -317,7 +330,11 @@ export class RippleCustody implements Custodian, IntentObserver {
       request,
       accountId: this.requireAccountId(context.account),
     })
-    const { executed, onChain } = await this.awaitOnLedger(intentId, context)
+    const { executed, onChain } = await this.awaitOnLedger(
+      intentId,
+      context,
+      true,
+    )
     return {
       source: 'custody',
       response: executed,
@@ -492,6 +509,8 @@ export class RippleCustody implements Custodian, IntentObserver {
    *
    * @param intentId - The intent Custody accepted.
    * @param ctx - The submission context.
+   * @param isBatch - Whether the order is a Batch, whose outcome is read from
+   * its inner transactions on the ledger and not from Custody's failure tag.
    * @returns The executed intent and the on-chain outcome.
    * @throws {@link IntentPendingError} if the transaction is not confirmed in
    * time.
@@ -500,6 +519,7 @@ export class RippleCustody implements Custodian, IntentObserver {
   private async awaitOnLedger(
     intentId: string,
     ctx: SubmissionContext,
+    isBatch = false,
   ): Promise<{ executed: unknown; onChain: OnChainResult }> {
     const pollArgs = {
       client: this.state.client,
@@ -516,6 +536,7 @@ export class RippleCustody implements Custodian, IntentObserver {
       ...pollArgs,
       isValidatedOnLedger: async (txHash) =>
         isValidatedOnLedger(ctx.ledger, txHash),
+      outcomeReadFromLedger: isBatch,
     })
     // `undefined` is the indeterminate outcome: the transaction never reached a
     // terminal ledger state within the budget. It may yet confirm, so surface it

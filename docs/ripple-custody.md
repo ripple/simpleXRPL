@@ -178,9 +178,13 @@ approval policy as a whole.
     `xrpl` 5.3 produces). On a network that only accepts the earlier format,
     Custody takes the Batch but never broadcasts it, and `submit` ends in
     `IntentPendingError`.
-- **Retries:** the Batch's intent id is its `idempotencyKey`. Submitting again
-  with the same key resolves the existing intent; nothing is signed or proposed
-  twice.
+- **Retries:** the Batch's intent id is its `idempotencyKey`, so a Batch is
+  never proposed twice. Submitting again with the same key resolves the
+  existing intent. If the first attempt stopped before it was proposed,
+  co-signers are asked to sign again. A key reused for different operations
+  throws `BatchMismatchError` instead of returning the first Batch's results.
+- **A co-signer that does not sign** (a rejected or still-pending approval)
+  throws `BatchCosignError`; the Batch is then not proposed.
 - **Not covered yet:** tickets, confidential MPT operations, and auto-release of
   quarantined payments made inside a Batch.
 

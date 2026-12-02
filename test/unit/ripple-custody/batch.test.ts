@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { BatchFlags, GlobalFlags, Wallet, verifyKeypairSignature } from 'xrpl'
+import {
+  BatchFlags,
+  GlobalFlags,
+  Wallet,
+  decodeAccountID,
+  verifyKeypairSignature,
+} from 'xrpl'
 import type { Batch, Transaction } from 'xrpl'
 
 import { RippleCustody } from '../../../src/custodians/ripple/ripple-custody.js'
@@ -15,6 +21,7 @@ import type {
 } from '../../../src/custodians/ripple/transport/http-port.js'
 import type { Account, BatchSubmitRequest } from '../../../src/domain/index.js'
 import {
+  BatchCosignError,
   BatchSigningMismatchError,
   CustodyApiError,
   DryRunFailedError,
@@ -22,7 +29,7 @@ import {
   UnsupportedInVersionError,
 } from '../../../src/errors.js'
 import { LocalSigner } from '../../../src/index.js'
-import type { LedgerPort } from '../../../src/index.js'
+import type { LedgerPort, LedgerRequest } from '../../../src/index.js'
 import { failureOf } from '../batch/batch-fixture.js'
 import { makeJwt } from '../custody-auth/test-utils.js'
 import {
@@ -201,6 +208,9 @@ interface Routes {
 
   /** The ledger status Custody reports for the Batch transaction. */
   ledgerStatus?: string
+
+  /** A failure Custody records on the Batch transaction. */
+  failure?: string
 }
 
 /** The parsed bodies of the requests a test asserts on. */
@@ -258,6 +268,7 @@ function buildHttp(routes: Routes, recorded: Recorded): FakeHttpPort {
             orderReference: { id: INTENT_ID, domainId: DOMAIN_ID },
             ledgerTransactionData: {
               ledgerStatus: routes.ledgerStatus ?? 'Confirmed',
+              failure: routes.failure ?? null,
               ledgerTransactionId: OUTER_HASH,
               ledgerData: null,
             },
@@ -314,6 +325,9 @@ function buildHttp(routes: Routes, recorded: Recorded): FakeHttpPort {
 /** A ledger whose autofill calls are recorded. */
 interface BatchTestLedger extends LedgerPort {
   readonly autofills: Array<{ signersCount: number | undefined }>
+
+  /** The current ledger index it reports; none by default. */
+  currentIndex?: number
 }
 
 /**
@@ -324,14 +338,27 @@ interface BatchTestLedger extends LedgerPort {
  */
 function batchLedger(): BatchTestLedger {
   const autofills: Array<{ signersCount: number | undefined }> = []
-  return {
-    ...fakeLedger(OUTER_HASH),
+  const base = fakeLedger(OUTER_HASH)
+  const ledger: BatchTestLedger = {
+    ...base,
     autofills,
     async autofill(transaction, signersCount): Promise<Transaction> {
       autofills.push({ signersCount })
       return fill(transaction as Batch)
     },
+    async request<T>(req: LedgerRequest): Promise<T> {
+      if (
+        req.command === 'ledger_current' &&
+        ledger.currentIndex !== undefined
+      ) {
+        return {
+          result: { ledger_current_index: ledger.currentIndex },
+        } as unknown as T
+      }
+      return base.request<T>(req)
+    },
   }
+  return ledger
 }
 
 /** A custodian over the fake instance, with everything a test inspects. */
@@ -534,6 +561,17 @@ describe('RippleCustody.submitBatch with only the submitter’s operations', () 
     expect(result.txHash).toBe(OUTER_HASH)
   })
 
+  it('returns a Batch Custody tags as partly failed, leaving the outcome to the ledger', async () => {
+    const { custody, request } = await makeHarness({
+      failure: 'PartiallyFailedOnChain',
+    })
+
+    const result = await custody.submitBatch(request(batch))
+
+    // Not "will not confirm, retry with a fresh key": part of it landed.
+    expect(result.txHash).toBe(OUTER_HASH)
+  })
+
   it('pre-flights the Batch when dry-run is on, and stops if it fails', async () => {
     const { custody, recorded, request } = await makeHarness(
       {
@@ -611,6 +649,81 @@ describe('RippleCustody.submitBatch with another account’s operation', () => {
         wallet.publicKey,
       ),
     ).toBe(true)
+  })
+
+  it('sends two co-signatures in ascending account order and with a fresh expiry', async () => {
+    const first = await localCosigner()
+    const second = await localCosigner()
+    const batch = batchOf([
+      payment(SUBMITTER),
+      payment(first.account.address),
+      payment(second.account.address),
+    ])
+    const accountId = (address: string): string =>
+      Buffer.from(decodeAccountID(address)).toString('hex')
+    const ascending = [first.account, second.account].sort((left, right) =>
+      accountId(left.address).localeCompare(accountId(right.address)),
+    )
+    const { custody, ledger, recorded, request } = await makeHarness({
+      dryRun: () =>
+        ok(
+          dryRunBody(
+            ascending.map((account) => signerEntry(batch, account.address)),
+          ),
+        ),
+    })
+    ledger.currentIndex = 1000
+
+    // Handed over in descending order, as first appearance could give.
+    await custody.submitBatch(request(batch, Array.from(ascending).reverse()))
+
+    const proposed = operationOf(recorded.intents[0])
+    expect([
+      proposed.batchSigners[0].participant.address,
+      proposed.batchSigners[1].participant.address,
+    ]).toEqual(ascending.map((account) => account.address))
+    // The dry-run carried autofill's expiry; the proposal is stamped afresh.
+    expect(operationOf(recorded.dryRuns[0]).lastLedgerSequence).toBe(600)
+    expect(proposed.lastLedgerSequence).toBe(1020)
+    // The caller's Batch is left as described.
+    expect(batch.RawTransactions[0].RawTransaction.Sequence).toBeUndefined()
+  })
+
+  it('reports a co-signer that did not sign as such, and proposes nothing', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, recorded, request } = await makeHarness({
+      dryRun: () => ok(dryRunBody([signerEntry(batch, account.address)])),
+    })
+    jest
+      .spyOn(account.signer as LocalSigner, 'signBatch')
+      .mockRejectedValue(new Error('approval still pending.'))
+
+    const failure = await failureOf(
+      custody.submitBatch(request(batch, [account])),
+    )
+
+    expect(failure).toBeInstanceOf(BatchCosignError)
+    expect((failure as BatchCosignError).account).toBe(account.address)
+    expect((failure as Error).message).toMatch(/was not proposed/u)
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('refuses a Custody co-signer without raw signing before anything is sent', async () => {
+    const batch = batchOf([payment(SUBMITTER), payment(CUSTODY_COSIGNER)])
+    const { custody, ledger, recorded, request } = await makeHarness()
+    const cosigner: Account = {
+      address: CUSTODY_COSIGNER,
+      custodianRef: CUSTODY_COSIGNER_ID,
+      signer: custody,
+    }
+
+    await expect(
+      custody.submitBatch(request(batch, [cosigner])),
+    ).rejects.toThrow(/allowRawSigning is disabled/u)
+    expect(ledger.autofills).toHaveLength(0)
+    expect(recorded.dryRuns).toHaveLength(0)
+    expect(recorded.intents).toHaveLength(0)
   })
 
   it('signs nothing when Custody’s payload is not the one this Batch implies', async () => {

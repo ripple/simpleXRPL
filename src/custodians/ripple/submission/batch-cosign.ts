@@ -1,10 +1,12 @@
-import { encodeForSigningBatch, hashes } from 'xrpl'
+import { decodeAccountID, encodeForSigningBatch, hashes } from 'xrpl'
 import type { Batch, BatchSigner } from 'xrpl'
 
 import type { Account, BatchSignRequest } from '../../../domain/index.js'
 import {
+  BatchCosignError,
   BatchSigningMismatchError,
   SignerCapabilityError,
+  UnsupportedInVersionError,
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 import type { RippleCustodyState } from '../construction.js'
@@ -131,6 +133,84 @@ export function toCustodyBatchSigner(
     )
   }
   return { participant, publicKey, signature: TxnSignature }
+}
+
+/**
+ * Order co-signers the way the ledger requires their signatures: ascending by
+ * account id.
+ *
+ * @param cosigners - The co-signing accounts.
+ * @returns A sorted copy.
+ */
+export function sortedByAccountId(cosigners: readonly Account[]): Account[] {
+  return cosigners
+    .map((account) => ({
+      account,
+      id: Buffer.from(decodeAccountID(account.address)).toString('hex'),
+    }))
+    .sort((left, right) => {
+      if (left.id === right.id) {
+        return 0
+      }
+      return left.id < right.id ? -1 : 1
+    })
+    .map((entry) => entry.account)
+}
+
+/**
+ * Refuse, before anything is sent or signed, when a Custody co-signer could
+ * not sign: its co-signature is a raw signature, which has to be enabled.
+ *
+ * @param cosigners - The co-signing accounts.
+ * @throws {@link SignerCapabilityError} naming the account that cannot sign.
+ */
+export function assertCosignersCanSign(cosigners: readonly Account[]): void {
+  for (const cosigner of cosigners) {
+    if (
+      cosigner.signer.kind === 'ripple-custody' &&
+      !cosigner.signer.capabilities().allowRaw
+    ) {
+      throw new SignerCapabilityError(
+        `${cosigner.address} cannot co-sign this Batch: a Ripple Custody ` +
+          'account co-signs with a raw signature, and allowRawSigning is ' +
+          'disabled on its signer. Nothing was signed or proposed.',
+      )
+    }
+  }
+}
+
+/**
+ * Ask one account for its co-signature.
+ *
+ * @param batch - The autofilled Batch.
+ * @param cosigner - The co-signing account.
+ * @returns Its co-signature.
+ * @throws {@link SignerCapabilityError} if its signer cannot co-sign at all.
+ * @throws {@link BatchCosignError} if the signer could, but did not: a
+ * pending or rejected approval must not read as the Batch being pending.
+ */
+export async function collectCosignature(
+  batch: Batch,
+  cosigner: Account,
+): Promise<BatchSigner> {
+  let signature: BatchSigner | undefined
+  try {
+    signature = await cosigner.signer.signBatch?.({ batch, account: cosigner })
+  } catch (error) {
+    if (
+      error instanceof SignerCapabilityError ||
+      error instanceof UnsupportedInVersionError
+    ) {
+      throw error
+    }
+    throw new BatchCosignError(cosigner.address, error)
+  }
+  if (signature === undefined) {
+    throw new SignerCapabilityError(
+      `${cosigner.address}'s signer cannot co-sign a Batch.`,
+    )
+  }
+  return signature
 }
 
 /** Inputs for {@link cosignBatchWithManifest}. */

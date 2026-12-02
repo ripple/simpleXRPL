@@ -1,9 +1,9 @@
-import { hashes } from 'xrpl'
+import { encode, hashes } from 'xrpl'
 import type { Batch, TxResponse } from 'xrpl'
 
 import { engineResultOf } from '../custodians/on-ledger-result.js'
 import { sleep } from '../custodians/poll-schedule.js'
-import { BatchOutcomeUnknownError } from '../errors.js'
+import { BatchMismatchError, BatchOutcomeUnknownError } from '../errors.js'
 import type { LedgerPort } from '../ports/index.js'
 
 import { BATCH_NOT_APPLIED } from './types.js'
@@ -193,6 +193,82 @@ function landedBatchOf(result: unknown): LandedBatch | undefined {
       hashes.hashSignedTx(raw.RawTransaction),
     ),
     ledgerIndex: typeof ledgerIndex === 'number' ? ledgerIndex : undefined,
+  }
+}
+
+/**
+ * Fields the network or the submitting backend fills in on an inner
+ * transaction, which the caller's description therefore does not fix.
+ */
+const BACKEND_ASSIGNED_FIELDS: ReadonlySet<string> = new Set([
+  'Sequence',
+  'TicketSequence',
+  'Fee',
+  'SigningPubKey',
+  'NetworkID',
+])
+
+/**
+ * Reduce an inner transaction to what the caller decided, in canonical binary
+ * form, so two spellings of the same value compare equal.
+ *
+ * @param inner - The inner transaction.
+ * @returns Its encoding without the backend-assigned fields.
+ */
+function describedForm(
+  inner: Batch['RawTransactions'][number]['RawTransaction'],
+): string {
+  const described = Object.fromEntries(
+    Object.entries(inner).filter(([key]) => !BACKEND_ASSIGNED_FIELDS.has(key)),
+  )
+  // A transaction minus the fields listed above; the encoder takes any field set.
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- see above
+  return encode(described as never)
+}
+
+/**
+ * Say how a landed Batch differs from the described one, if it does.
+ *
+ * @param described - The Batch as handed to the backend.
+ * @param landed - The Batch read back from the ledger.
+ * @returns The first difference found, in a few words, or `undefined`.
+ */
+function batchDifference(described: Batch, landed: Batch): string | undefined {
+  if (landed.Account !== described.Account) {
+    return `it was submitted by ${landed.Account}`
+  }
+  if (Number(landed.Flags) !== Number(described.Flags)) {
+    return 'its mode differs'
+  }
+  if (landed.RawTransactions.length !== described.RawTransactions.length) {
+    return `it has ${landed.RawTransactions.length} inner transactions`
+  }
+  const index = described.RawTransactions.findIndex(
+    (raw, position) =>
+      describedForm(raw.RawTransaction) !==
+      describedForm(landed.RawTransactions[position].RawTransaction),
+  )
+  return index >= 0 ? `inner transaction ${index + 1} differs` : undefined
+}
+
+/**
+ * Check that the Batch a backend put on the ledger is the one the caller
+ * described: same submitter, same mode, and the same inner transactions in the
+ * same order, apart from the fields the backend assigns.
+ *
+ * @param described - The Batch as handed to the backend.
+ * @param landed - The Batch read back from the ledger.
+ * @param txHash - The landed Batch's hash, for the error.
+ * @throws {@link BatchMismatchError} if they differ.
+ */
+export function assertLandedBatchMatches(
+  described: Batch,
+  landed: Batch,
+  txHash: string | undefined,
+): void {
+  const difference = batchDifference(described, landed)
+  if (difference !== undefined) {
+    throw new BatchMismatchError(difference, txHash)
   }
 }
 

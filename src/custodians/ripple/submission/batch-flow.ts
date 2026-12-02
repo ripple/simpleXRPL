@@ -11,6 +11,7 @@ import {
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 import { uuidV7 } from '../../../ids/index.js'
+import type { LedgerPort } from '../../../ports/index.js'
 import type { RippleCustodyState } from '../construction.js'
 import {
   batchCustomProperties,
@@ -24,7 +25,13 @@ import {
   buildProposeEnvelope,
 } from '../mapping/propose-envelope.js'
 
-import { toCustodyBatchSigner, verifyBatchSigningData } from './batch-cosign.js'
+import {
+  assertCosignersCanSign,
+  collectCosignature,
+  sortedByAccountId,
+  toCustodyBatchSigner,
+  verifyBatchSigningData,
+} from './batch-cosign.js'
 import { describeDryRunFailure, maybeDryRun, postDryRun } from './dry-run.js'
 import { fetchIntent } from './intent-polling.js'
 
@@ -170,6 +177,28 @@ async function dryRunForSigningData(
   return signingData
 }
 
+/** How many ledgers a co-signed Batch stays submittable for; autofill's own margin. */
+const EXPIRY_LEDGERS = 20
+
+/**
+ * The last ledger a Batch proposed now may land in.
+ *
+ * @param ledger - The ledger connection.
+ * @returns The current ledger index plus the usual margin, or `undefined`
+ * (keeping the autofilled expiry) when the ledger does not say.
+ */
+async function freshExpiry(ledger: LedgerPort): Promise<number | undefined> {
+  try {
+    const response = await ledger.request<{
+      result?: { ledger_current_index?: unknown }
+    }>({ command: 'ledger_current' })
+    const current = response.result?.ledger_current_index
+    return typeof current === 'number' ? current + EXPIRY_LEDGERS : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Build the operation for a Batch other accounts have transactions in: fix
  * every sequence number, have Custody say what each co-signer must sign, check
@@ -181,11 +210,17 @@ async function dryRunForSigningData(
  * not the ones this Batch implies; nothing is signed in that case.
  */
 async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
-  const { batch, cosigners, context } = order.request
+  const { batch, context } = order.request
+  // The ledger requires co-signatures in ascending account order.
+  const cosigners = sortedByAccountId(order.request.cosigners)
+  assertCosignersCanSign(cosigners)
   // Co-signatures cover the outer sequence and every inner transaction's
   // hash, so all sequence numbers are fixed here and stated explicitly;
-  // Custody cannot be left to assign any of them.
-  const filled = asBatch(await context.ledger.autofill(batch, cosigners.length))
+  // Custody cannot be left to assign any of them. Autofill fills its argument
+  // in place, so it is given a copy: the caller's Batch stays as described.
+  const filled = asBatch(
+    await context.ledger.autofill(structuredClone(batch), cosigners.length),
+  )
   const signingData = await dryRunForSigningData(
     order,
     buildBatchOperation({ batch: filled, sequencing: 'explicit' }),
@@ -196,11 +231,8 @@ async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
   for (const cosigner of cosigners) {
     const entry = signers.get(cosigner.address)
     // eslint-disable-next-line no-await-in-loop -- one at a time: a refusal stops the rest being asked
-    const signature = await cosigner.signer.signBatch?.({
-      batch: filled,
-      account: cosigner,
-    })
-    if (entry === undefined || signature === undefined) {
+    const signature = await collectCosignature(filled, cosigner)
+    if (entry === undefined) {
       throw new SignerCapabilityError(
         `${cosigner.address}'s signer cannot co-sign a Batch.`,
       )
@@ -211,6 +243,9 @@ async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
     batch: filled,
     sequencing: 'explicit',
     batchSigners,
+    // Co-signing can take a while (each Custody co-signer is an approval), and
+    // the expiry is not part of what was signed, so it is set afresh here.
+    lastLedgerSequence: await freshExpiry(context.ledger),
   })
 }
 

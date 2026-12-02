@@ -4,6 +4,7 @@ import type { Batch } from 'xrpl'
 import { readLandedBatch } from '../../../src/batch/results.js'
 import {
   BatchFailedError,
+  BatchMismatchError,
   BatchOutcomeUnknownError,
   LocalSigner,
   SignerCapabilityError,
@@ -54,6 +55,9 @@ function land(batch: Batch): Batch {
 interface BatchingSigner extends Custodian {
   readonly requests: BatchSubmitRequest[]
 
+  /** Changes the Batch the ledger reports, to stand in for a different one. */
+  tamper?: (landed: Batch) => Batch
+
   /** The Batch the ledger recorded for the last request. */
   landed: () => Batch
 }
@@ -74,7 +78,10 @@ function batchingSigner(
     kind: 'ripple-custody',
     primary: { address },
     requests,
-    landed: () => land(requests[requests.length - 1].batch),
+    landed() {
+      const landed = land(requests[requests.length - 1].batch)
+      return signer.tamper?.(landed) ?? landed
+    },
     listAccounts: async () => [{ address, signer }],
     capabilities: () => ({ nativeOps: new Set(), allowRaw: false }),
     sign: NOT_IMPLEMENTED,
@@ -286,6 +293,60 @@ describe('batch.submit from a signer that submits the Batch itself', () => {
     ).rejects.toThrow(SignerCapabilityError)
     expect(signer.requests).toHaveLength(0)
   })
+
+  it.each([
+    [
+      'an inner transaction differs',
+      (landed: Batch): Batch => ({
+        ...landed,
+        RawTransactions: [
+          landed.RawTransactions[0],
+          {
+            RawTransaction: {
+              ...landed.RawTransactions[1].RawTransaction,
+              Amount: '999',
+            } as Batch['RawTransactions'][number]['RawTransaction'],
+          },
+        ],
+      }),
+      /inner transaction 2 differs/u,
+    ],
+    [
+      'the mode differs',
+      (landed: Batch): Batch => ({ ...landed, Flags: 0x00080000 }),
+      /mode differs/u,
+    ],
+    [
+      'an inner transaction is missing',
+      (landed: Batch): Batch => ({
+        ...landed,
+        RawTransactions: landed.RawTransactions.slice(0, 1),
+      }),
+      /has 1 inner transactions/u,
+    ],
+    [
+      'another account submitted it',
+      (landed: Batch): Batch => ({ ...landed, Account: DESTINATION }),
+      /submitted by/u,
+    ],
+  ])(
+    'refuses to report a landed Batch as the outcome when %s',
+    async (_case, tamper, message) => {
+      const { client, signer } = await fixture()
+      signer.tamper = tamper
+
+      const failure = await failureOf(
+        client.batch.submit('allOrNothing', (op) => [
+          op.xrp.transfer({ to: DESTINATION, amount: '1' }),
+          op.xrp.transfer({ to: DESTINATION, amount: '2' }),
+        ]),
+      )
+
+      expect(failure).toBeInstanceOf(BatchMismatchError)
+      expect((failure as BatchMismatchError).txHash).toBe(OUTER_HASH)
+      expect((failure as Error).message).toMatch(message)
+    },
+  )
 
   it('reports a partial outcome from the inner results', async () => {
     const { client } = await fixture({

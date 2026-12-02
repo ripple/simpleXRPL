@@ -226,6 +226,12 @@ export interface BuildBatchOperationOptions {
 
   /** The co-signatures collected so far; none for a dry-run. */
   readonly batchSigners?: readonly CustodyBatchSigner[]
+
+  /**
+   * The last ledger an explicitly sequenced Batch may land in, when it should
+   * differ from the autofilled one. Co-signatures do not cover it.
+   */
+  readonly lastLedgerSequence?: number
 }
 
 /**
@@ -253,7 +259,9 @@ export function buildBatchOperation(
     batchSigners: Array.from(options.batchSigners ?? []),
     // Co-signatures do not cover the expiry, but a co-signed Batch holding
     // fixed sequence numbers should not stay submittable indefinitely.
-    lastLedgerSequence: explicit ? batch.LastLedgerSequence : undefined,
+    lastLedgerSequence: explicit
+      ? (options.lastLedgerSequence ?? batch.LastLedgerSequence)
+      : undefined,
     sequencing: explicit
       ? {
           type: 'AccountSequence',

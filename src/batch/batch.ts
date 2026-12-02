@@ -27,6 +27,7 @@ import { captureBatch } from './capture.js'
 import type { BatchCapture } from './capture.js'
 import {
   deriveBatchStatus,
+  assertLandedBatchMatches,
   readLandedBatch,
   resolveBatchSteps,
 } from './results.js'
@@ -342,6 +343,8 @@ export class Batch {
    * @returns The outer result and one step per inner transaction.
    * @throws {@link BatchOutcomeUnknownError} if the validated Batch cannot be
    * read back.
+   * @throws {@link BatchMismatchError} if the Batch on the ledger is not the
+   * one described.
    */
   private async submitThroughSigner(
     prepared: PreparedBatch,
@@ -364,6 +367,9 @@ export class Batch {
       ledger: this.host.ledger,
       txHash: result.txHash,
     })
+    // The signer reported a hash; make sure the Batch behind it is this one
+    // before its results are presented as the outcome of these operations.
+    assertLandedBatchMatches(batch, landed.batch, result.txHash)
     const steps = await resolveBatchSteps({
       ledger: this.host.ledger,
       batch: landed.batch,
