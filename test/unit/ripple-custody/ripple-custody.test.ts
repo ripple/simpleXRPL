@@ -417,6 +417,40 @@ describe('RippleCustody.sign', () => {
     expect(body.request.payload.type).toBe('v0_SignManifest')
   })
 
+  it.each([
+    ['is not recorded yet', (): HttpResponse => status(404, {})],
+    [
+      'has no signature yet',
+      (): HttpResponse => {
+        const body = apiManifestBody('intent-1', '')
+        return ok({ ...body, data: { ...(body.data as object), value: null } })
+      },
+    ],
+  ])('waits for the vault when the manifest %s', async (_case, notReady) => {
+    let reads = 0
+    const { custody } = await makeCustody(
+      {
+        manifestGet() {
+          reads += 1
+          return reads === 1
+            ? notReady()
+            : ok(
+                apiManifestBody(
+                  'intent-1',
+                  Buffer.from('sig').toString('base64'),
+                ),
+              )
+        },
+      },
+      { allowRawSigning: true },
+    )
+
+    const envelope = await custody.sign(OFFER_CANCEL_TX, makeContext(custody))
+
+    expect(reads).toBe(2)
+    expect(envelope.txBlob).toBeTruthy()
+  })
+
   it('runs a dry-run before the real intent, and skips submission on failure', async () => {
     const { custody, http } = await makeCustody(
       {

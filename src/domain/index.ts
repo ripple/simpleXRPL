@@ -4,6 +4,7 @@ export type {
   AccountRef,
   AccountSelector,
   BatchSignRequest,
+  BatchSubmitRequest,
   Custodian,
   CustodianKind,
   CustodianRef,

@@ -183,6 +183,36 @@ export interface PollTransactionOptions {
   readonly intentId: string
   /** How long to poll before giving up. */
   readonly timeoutMs: number
+  /**
+   * Asks the ledger whether a transaction hash is validated. When given, an
+   * order whose only attempt Custody marked `Replaced` is checked against the
+   * ledger before being waited on any longer: Custody has been seen to mark a
+   * transaction that did land as replaced, and the ledger is the authority on
+   * what landed.
+   */
+  readonly isValidatedOnLedger?: (txHash: string) => Promise<boolean>
+}
+
+/**
+ * Find an attempt Custody marked `Replaced` that the ledger nonetheless
+ * validated.
+ *
+ * @param items - The order's transactions, none of which survives as current.
+ * @param isValidated - Asks the ledger whether a hash is validated.
+ * @returns The attempt that landed, or `undefined`.
+ */
+async function landedThoughReplaced(
+  items: readonly ApiTransaction[],
+  isValidated: (txHash: string) => Promise<boolean>,
+): Promise<ApiTransaction | undefined> {
+  for (const item of items) {
+    const hash = item.ledgerTransactionData?.ledgerTransactionId
+    // eslint-disable-next-line no-await-in-loop -- one lookup at a time; an order has one or two attempts
+    if (hash !== undefined && hash !== '' && (await isValidated(hash))) {
+      return item
+    }
+  }
+  return undefined
 }
 
 /**
@@ -227,6 +257,16 @@ export async function pollTransactionOnChain(
     // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
     const items = await listOrderTransactions(client, domainId, intentId)
     const tx = currentTransaction(items)
+    if (tx === undefined && options.isValidatedOnLedger !== undefined) {
+      // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
+      const landed = await landedThoughReplaced(
+        items,
+        options.isValidatedOnLedger,
+      )
+      if (landed !== undefined) {
+        return toOnChainResult(landed)
+      }
+    }
     if (tx !== undefined) {
       // Check for a dead outcome *before* honoring `Confirmed`: Custody can mark
       // a transaction `Confirmed` (it reached the ledger) while also recording a

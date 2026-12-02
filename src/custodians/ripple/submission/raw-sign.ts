@@ -9,7 +9,7 @@ import type { SignedEnvelope } from '../../../domain/index.js'
  * @param base64 - The base64-encoded bytes.
  * @returns The same bytes, hex-encoded and uppercased.
  */
-function base64ToUpperHex(base64: string): string {
+export function base64ToUpperHex(base64: string): string {
   return Buffer.from(base64, 'base64').toString('hex').toUpperCase()
 }
 

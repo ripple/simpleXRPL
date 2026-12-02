@@ -600,6 +600,29 @@ export class BatchFailedError extends SimpleXRPLError {
 }
 
 /**
+ * A custodian asked an account to co-sign something other than the Batch the
+ * caller described: the bytes it presented for signing do not match the ones
+ * the SDK computed from the caller's own operations.
+ *
+ * Nothing was signed and nothing was submitted.
+ */
+export class BatchSigningMismatchError extends SimpleXRPLError {
+  /** The co-signing account the mismatch was found for, when it concerns one. */
+  public readonly account: string | undefined
+
+  /**
+   * Construct a BatchSigningMismatchError.
+   *
+   * @param message - What did not match.
+   * @param account - The co-signing account concerned, if any.
+   */
+  public constructor(message: string, account?: string) {
+    super(message)
+    this.account = account
+  }
+}
+
+/**
  * A Batch was submitted and validated, but the SDK could not read what happened
  * to its inner transactions (the ledger lookups failed or never gave a definite
  * answer).

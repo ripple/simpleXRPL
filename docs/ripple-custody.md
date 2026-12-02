@@ -133,6 +133,57 @@ write throws a `DryRunFailedError` (carrying Custody's full response) and
 nothing is submitted. This works for Ripple Custody accounts; other signers
 reject the option.
 
+## Batch
+
+`client.batch.submit` works from a Ripple Custody account on an instance that
+has the Batch operation. No official release has it yet, only pre-release
+builds; on any other instance the call throws `UnsupportedInVersionError` before
+anything is sent.
+
+```ts
+const result = await client.batch.submit('allOrNothing', (op) => [
+  op.xrp.transfer({ to: alice, amount: '10' }),
+  op.token.transfer({ to: bob, amount: units }),
+])
+result.intentId // the one governed intent the whole Batch went through
+result.intent.steps // one entry per operation: hash, result, applied
+```
+
+Custody builds the Batch transaction itself, as a single
+`v0_CreateTransactionOrder` intent, so the Batch goes through the account's
+approval policy as a whole.
+
+- **Operations:** the ones Custody has a native operation for: payments, trust
+  lines, offers, account settings, deposit pre-authorization, clawback and the
+  MPT operations. Credential and permissioned-domain operations, `cancelOffer`
+  and `setRegularKey` are refused before anything is proposed; there is no raw
+  signing inside a Batch. Memos and source tags can't be set on a batched
+  operation either.
+- **One account:** when every operation belongs to the submitting account,
+  Custody assigns all the sequence numbers.
+- **Several accounts:** the SDK fixes every sequence number from the ledger, asks
+  Custody (a dry-run) what each other account must sign, and recomputes those
+  bytes from your operations. If they differ, it throws
+  `BatchSigningMismatchError` and nothing is signed. Otherwise each account
+  co-signs and the Batch is proposed with the signatures.
+  - A local or external (KMS/HSM) account signs with its own key.
+  - A Ripple Custody account signs through a `v0_SignManifest` intent, which
+    needs `allowRawSigning: true` on its signer: Custody signs those bytes
+    without its policies being able to inspect them.
+  - Because the sequence numbers are read from the ledger, don't run other
+    transactions from the same accounts while the Batch is pending approval.
+    The Batch also carries the ledger's usual expiry (about a minute), so it
+    must be approved and submitted within that window.
+  - The network must accept the current Batch co-signature format (the one
+    `xrpl` 5.3 produces). On a network that only accepts the earlier format,
+    Custody takes the Batch but never broadcasts it, and `submit` ends in
+    `IntentPendingError`.
+- **Retries:** the Batch's intent id is its `idempotencyKey`. Submitting again
+  with the same key resolves the existing intent; nothing is signed or proposed
+  twice.
+- **Not covered yet:** tickets, confidential MPT operations, and auto-release of
+  quarantined payments made inside a Batch.
+
 ## Quarantined transfers
 
 Custody can hold an incoming transfer in quarantine. Until it is released, the

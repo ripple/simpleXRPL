@@ -1,0 +1,820 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { BatchFlags, GlobalFlags, Wallet, verifyKeypairSignature } from 'xrpl'
+import type { Batch, Transaction } from 'xrpl'
+
+import { RippleCustody } from '../../../src/custodians/ripple/ripple-custody.js'
+import {
+  batchSigningPayload,
+  toCustodyBatchSigner,
+} from '../../../src/custodians/ripple/submission/batch-cosign.js'
+import type {
+  HttpRequest,
+  HttpResponse,
+} from '../../../src/custodians/ripple/transport/http-port.js'
+import type { Account, BatchSubmitRequest } from '../../../src/domain/index.js'
+import {
+  BatchSigningMismatchError,
+  CustodyApiError,
+  DryRunFailedError,
+  SignerCapabilityError,
+  UnsupportedInVersionError,
+} from '../../../src/errors.js'
+import { LocalSigner } from '../../../src/index.js'
+import type { LedgerPort } from '../../../src/index.js'
+import { failureOf } from '../batch/batch-fixture.js'
+import { makeJwt } from '../custody-auth/test-utils.js'
+import {
+  accountsBody,
+  addressesBody,
+  ledgersBody,
+} from '../custody-discovery/test-utils.js'
+
+import {
+  AUTHOR_USER_ID,
+  DOMAIN_ID,
+  FakeHttpPort,
+  SIGNING_KEY,
+  apiAccountBody,
+  apiManifestBody,
+  fakeLedger,
+  intentBody,
+  meBody,
+  ok,
+  status,
+} from './test-utils.js'
+
+const SUBMITTER = Wallet.generate().classicAddress
+const SUBMITTER_ID = 'acc-1'
+const CUSTODY_COSIGNER = Wallet.generate().classicAddress
+const CUSTODY_COSIGNER_ID = 'acc-2'
+const DESTINATION = Wallet.generate().classicAddress
+const INTENT_ID = '0199aaaa-0000-7000-8000-000000000001'
+const OUTER_HASH = 'B'.repeat(64)
+const OUTER_SEQUENCE = 10
+const COSIGNER_SEQUENCE = 50
+
+/** A public key already in XRPL's compressed form. */
+const CUSTODY_PUBLIC_KEY = `02${'11'.repeat(32)}`.toUpperCase()
+const MANIFEST_SIGNATURE = 'c0ffee'
+
+/**
+ * Read one of the vendored Custody specs.
+ *
+ * @param path - The spec's path under `openapi/custody`.
+ * @returns The parsed document.
+ */
+function specOf(...path: string[]): Record<string, unknown> {
+  return JSON.parse(
+    readFileSync(join(process.cwd(), 'openapi', 'custody', ...path), 'utf8'),
+  ) as Record<string, unknown>
+}
+
+// A pre-release spec that has the Batch operation, and an official one without.
+const BATCH_SPEC = specOf('devbox', 'cmpt', 'public.json')
+const OFFICIAL_SPEC = specOf('official', 'public.json')
+
+type Inner = Batch['RawTransactions'][number]['RawTransaction']
+
+/**
+ * An inner XRP payment, flagged the way `batch.submit` flags it.
+ *
+ * @param account - The paying account.
+ * @returns The inner transaction.
+ */
+function payment(account: string): Inner {
+  return {
+    TransactionType: 'Payment',
+    Account: account,
+    Destination: DESTINATION,
+    Amount: '1000',
+    Flags: GlobalFlags.tfInnerBatchTxn,
+  }
+}
+
+/**
+ * An outer Batch from the submitter, as `batch.submit` hands it over.
+ *
+ * @param inners - The inner transactions.
+ * @returns The Batch, not autofilled.
+ */
+function batchOf(inners: readonly Inner[]): Batch {
+  return {
+    TransactionType: 'Batch',
+    Account: SUBMITTER,
+    Flags: BatchFlags.tfAllOrNothing,
+    RawTransactions: inners.map((inner) => ({ RawTransaction: inner })),
+  }
+}
+
+/**
+ * Fill a Batch the way the ledger's autofill does.
+ *
+ * @param batch - The Batch to fill.
+ * @returns The filled Batch.
+ */
+function fill(batch: Batch): Batch {
+  const next = new Map<string, number>([[batch.Account, OUTER_SEQUENCE + 1]])
+  return {
+    ...batch,
+    Sequence: OUTER_SEQUENCE,
+    Fee: '60',
+    LastLedgerSequence: 600,
+    RawTransactions: batch.RawTransactions.map((raw) => {
+      const inner = raw.RawTransaction
+      const sequence = next.get(inner.Account) ?? COSIGNER_SEQUENCE
+      next.set(inner.Account, sequence + 1)
+      return {
+        RawTransaction: {
+          ...inner,
+          Sequence: sequence,
+          Fee: '0',
+          SigningPubKey: '',
+        },
+      }
+    }),
+  }
+}
+
+/** One signer entry of Custody's dry-run signing data. */
+interface SignerEntry {
+  account: string
+  participant: { type: 'Address'; address: string }
+  signingPayload: string
+  signingPayloadHash: string
+}
+
+/**
+ * The signer entry Custody reports for a co-signer of `batch`.
+ *
+ * @param batch - The unfilled Batch under test.
+ * @param account - The co-signer's address.
+ * @returns The entry, with the payload Custody would compute.
+ */
+function signerEntry(batch: Batch, account: string): SignerEntry {
+  return {
+    account,
+    participant: { type: 'Address', address: account },
+    signingPayload: batchSigningPayload(fill(batch), account).toLowerCase(),
+    signingPayloadHash: '',
+  }
+}
+
+/**
+ * A successful dry-run response for a Batch order.
+ *
+ * @param signers - The signer entries to report; none omits the signing data.
+ * @returns The response body.
+ */
+function dryRunBody(signers?: readonly SignerEntry[]): Record<string, unknown> {
+  return {
+    success: true,
+    type: 'v0_CreateTransactionOrder',
+    result: { type: 'Success' },
+    estimate: {
+      type: 'XRPL',
+      ...(signers === undefined
+        ? {}
+        : {
+            batchSigningData: {
+              executionMode: 'AllOrNothing',
+              signers,
+              signingPayload: '',
+              signingPayloadHash: '',
+              transactions: [],
+            },
+          }),
+    },
+  }
+}
+
+/** What a test can change about the fake Custody instance. */
+interface Routes {
+  spec?: unknown
+  dryRun?: (body: Record<string, unknown>) => HttpResponse
+  intentCreate?: (body: Record<string, unknown>) => HttpResponse
+
+  /** Whether the Batch intent already exists before it is proposed. */
+  batchIntentExists?: boolean
+  batchIntentLookup?: () => HttpResponse
+
+  /** The ledger status Custody reports for the Batch transaction. */
+  ledgerStatus?: string
+}
+
+/** The parsed bodies of the requests a test asserts on. */
+interface Recorded {
+  readonly dryRuns: Array<Record<string, unknown>>
+  readonly intents: Array<Record<string, unknown>>
+}
+
+/**
+ * Build the fake Custody transport.
+ *
+ * @param routes - Per-test overrides.
+ * @param recorded - Receives the dry-run and intent bodies.
+ * @returns The transport.
+ */
+function buildHttp(routes: Routes, recorded: Recorded): FakeHttpPort {
+  let batchIntentPosted = routes.batchIntentExists ?? false
+  const parse = (request: HttpRequest): Record<string, unknown> =>
+    JSON.parse(request.body ?? '{}') as Record<string, unknown>
+  // eslint-disable-next-line complexity -- a flat routing table
+  return new FakeHttpPort((request: HttpRequest): HttpResponse => {
+    const { url, method } = request
+    if (url.includes('auth.example.com')) {
+      return ok({ access_token: makeJwt({ exp: 9_999_999_999 }) })
+    }
+    if (url.includes('/api/OpenAPI')) {
+      return ok(routes.spec ?? BATCH_SPEC)
+    }
+    if (url.endsWith('/v1/me')) {
+      return ok(meBody(DOMAIN_ID, AUTHOR_USER_ID))
+    }
+    if (url.includes('/v1/ledgers')) {
+      return ok(ledgersBody([{ id: 'xrpl-1', type: 'XRPL' }]))
+    }
+    if (url.includes('/intents/dry-run')) {
+      const body = parse(request)
+      recorded.dryRuns.push(body)
+      return (routes.dryRun ?? ((): HttpResponse => ok(dryRunBody())))(body)
+    }
+    if (method === 'POST' && url.endsWith('/v1/intents')) {
+      const body = parse(request)
+      recorded.intents.push(body)
+      const response = (
+        routes.intentCreate ?? ((): HttpResponse => ok({ requestId: 'req-1' }))
+      )(body)
+      batchIntentPosted ||= url.length > 0
+      return response
+    }
+    if (url.includes('/transactions')) {
+      return ok({
+        count: 1,
+        items: [
+          {
+            id: 'tx-1',
+            orderReference: { id: INTENT_ID, domainId: DOMAIN_ID },
+            ledgerTransactionData: {
+              ledgerStatus: routes.ledgerStatus ?? 'Confirmed',
+              ledgerTransactionId: OUTER_HASH,
+              ledgerData: null,
+            },
+          },
+        ],
+      })
+    }
+    if (url.includes(`/intents/${INTENT_ID}`)) {
+      if (routes.batchIntentLookup !== undefined) {
+        return routes.batchIntentLookup()
+      }
+      return batchIntentPosted
+        ? ok(intentBody(INTENT_ID, 'Executed'))
+        : status(404, { reason: 'NotFound' })
+    }
+    if (url.includes('/intents/')) {
+      return ok(intentBody('manifest', 'Executed'))
+    }
+    if (url.includes('/manifests/')) {
+      return ok(
+        apiManifestBody(
+          'manifest',
+          Buffer.from(MANIFEST_SIGNATURE, 'hex').toString('base64'),
+        ),
+      )
+    }
+    if (url.includes('/addresses')) {
+      return ok(
+        addressesBody([
+          {
+            address: SUBMITTER,
+            scope: 'External',
+            ledgerId: 'xrpl-1',
+            accountId: SUBMITTER_ID,
+          },
+        ]),
+      )
+    }
+    if (/\/accounts\/acc-\d$/u.test(url)) {
+      return ok(
+        apiAccountBody(
+          url.slice(-5),
+          Buffer.from(CUSTODY_PUBLIC_KEY, 'hex').toString('base64'),
+        ),
+      )
+    }
+    if (url.includes('/accounts')) {
+      return ok(accountsBody([{ id: SUBMITTER_ID, ledgerId: 'xrpl-1' }]))
+    }
+    throw new Error(`unexpected request: ${method} ${url}`)
+  })
+}
+
+/** A ledger whose autofill calls are recorded. */
+interface BatchTestLedger extends LedgerPort {
+  readonly autofills: Array<{ signersCount: number | undefined }>
+}
+
+/**
+ * A fake ledger that fills a Batch deterministically and reports the outer
+ * transaction as validated and successful.
+ *
+ * @returns The ledger.
+ */
+function batchLedger(): BatchTestLedger {
+  const autofills: Array<{ signersCount: number | undefined }> = []
+  return {
+    ...fakeLedger(OUTER_HASH),
+    autofills,
+    async autofill(transaction, signersCount): Promise<Transaction> {
+      autofills.push({ signersCount })
+      return fill(transaction as Batch)
+    },
+  }
+}
+
+/** A custodian over the fake instance, with everything a test inspects. */
+interface Harness {
+  readonly custody: RippleCustody
+  readonly ledger: BatchTestLedger
+  readonly recorded: Recorded
+
+  /** Build a submit request for a Batch and its co-signers. */
+  readonly request: (
+    batch: Batch,
+    cosigners?: readonly Account[],
+  ) => BatchSubmitRequest
+}
+
+/**
+ * Construct a RippleCustody over the fake instance.
+ *
+ * @param routes - Per-test overrides.
+ * @param options - Construction overrides.
+ * @param options.allowRawSigning - Enable raw signing.
+ * @param options.defaultDryRun - Pre-flight every write.
+ * @returns The harness.
+ */
+async function makeHarness(
+  routes: Routes = {},
+  options: { allowRawSigning?: boolean; defaultDryRun?: boolean } = {},
+): Promise<Harness> {
+  const recorded: Recorded = { dryRuns: [], intents: [] }
+  const custody = await RippleCustody.create({
+    gatewayUrl: 'https://custody.example.com',
+    auth: {
+      signingKey: SIGNING_KEY,
+      tokenUrl: 'https://auth.example.com/token',
+    },
+    domainId: DOMAIN_ID,
+    primary: SUBMITTER,
+    allowRawSigning: options.allowRawSigning,
+    defaultDryRun: options.defaultDryRun,
+    http: buildHttp(routes, recorded),
+  })
+  const ledger = batchLedger()
+  return {
+    custody,
+    ledger,
+    recorded,
+    request: (batch, cosigners = []) => ({
+      batch,
+      cosigners,
+      context: {
+        account: {
+          address: SUBMITTER,
+          custodianRef: SUBMITTER_ID,
+          ledgerId: 'xrpl-1',
+          signer: custody,
+        },
+        ledger,
+        idempotencyKey: INTENT_ID,
+      },
+    }),
+  }
+}
+
+/** Request JSON read without a schema: every property is more of the same. */
+interface Loose {
+  readonly [key: string]: Loose
+}
+
+/**
+ * Read the intent payload out of a dry-run or intent body.
+ *
+ * @param body - The request body.
+ * @returns The payload.
+ */
+function payloadOf(body: Record<string, unknown>): Loose {
+  return ((body.request ?? body) as Loose).payload
+}
+
+/**
+ * Read the Batch operation out of a dry-run or intent body.
+ *
+ * @param body - The request body.
+ * @returns The operation.
+ */
+function operationOf(body: Record<string, unknown>): Loose {
+  return payloadOf(body).parameters.operation
+}
+
+/**
+ * A local account that co-signs.
+ *
+ * @returns The wallet and its account record.
+ */
+async function localCosigner(): Promise<{ wallet: Wallet; account: Account }> {
+  const wallet = Wallet.generate()
+  const signer = LocalSigner.fromSeed(wallet.seed as string)
+  const [account] = await signer.listAccounts()
+  return { wallet, account }
+}
+
+let warn: jest.SpyInstance
+beforeEach(() => {
+  warn = jest.spyOn(process, 'emitWarning').mockReturnValue(undefined)
+})
+afterEach(() => {
+  warn.mockRestore()
+})
+
+describe('RippleCustody.submitBatch with only the submitter’s operations', () => {
+  const batch = batchOf([payment(SUBMITTER), payment(SUBMITTER)])
+
+  it('proposes one Batch order and leaves every sequence number to Custody', async () => {
+    const { custody, ledger, recorded, request } = await makeHarness()
+
+    const result = await custody.submitBatch(request(batch))
+
+    expect(result).toMatchObject({
+      source: 'custody',
+      intentId: INTENT_ID,
+      txHash: OUTER_HASH,
+    })
+    expect(ledger.autofills).toHaveLength(0)
+    expect(recorded.dryRuns).toHaveLength(0)
+    expect(recorded.intents).toHaveLength(1)
+    const [intent] = recorded.intents
+    expect((intent.request as Loose).id).toBe(INTENT_ID)
+    expect(payloadOf(intent)).toMatchObject({
+      id: INTENT_ID,
+      accountId: SUBMITTER_ID,
+      ledgerId: 'xrpl-1',
+      type: 'v0_CreateTransactionOrder',
+    })
+    const operation = operationOf(intent)
+    expect(operation).toMatchObject({
+      type: 'Batch',
+      executionMode: 'AllOrNothing',
+      batchSigners: [],
+      sequencing: { type: 'PlatformManaged' },
+    })
+    expect(operation.entries).toHaveLength(2)
+    expect(operation.entries[0]).toMatchObject({
+      type: 'SubmitterOperation',
+      sequencing: { type: 'PlatformManaged' },
+      operation: { type: 'Payment', amount: '1000' },
+    })
+  })
+
+  it('refuses an operation Custody cannot batch before proposing anything', async () => {
+    const { custody, recorded, request } = await makeHarness()
+    const cancel = {
+      TransactionType: 'OfferCancel',
+      Account: SUBMITTER,
+      OfferSequence: 3,
+      Flags: GlobalFlags.tfInnerBatchTxn,
+    } as Inner
+
+    await expect(
+      custody.submitBatch(request(batchOf([payment(SUBMITTER), cancel]))),
+    ).rejects.toThrow(SignerCapabilityError)
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('refuses up front on an instance with no Batch operation', async () => {
+    const { custody, recorded, request } = await makeHarness({
+      spec: OFFICIAL_SPEC,
+    })
+
+    await expect(custody.submitBatch(request(batch))).rejects.toThrow(
+      UnsupportedInVersionError,
+    )
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('resolves the existing intent when the key was already used', async () => {
+    const { custody, request } = await makeHarness({
+      intentCreate: () => status(409, { reason: 'Conflict' }),
+    })
+
+    const result = await custody.submitBatch(request(batch))
+
+    expect(result.intentId).toBe(INTENT_ID)
+    expect(result.txHash).toBe(OUTER_HASH)
+  })
+
+  it('surfaces any other failure to propose', async () => {
+    const { custody, request } = await makeHarness({
+      intentCreate: () => status(500, { reason: 'Boom' }),
+    })
+
+    await expect(custody.submitBatch(request(batch))).rejects.toThrow(
+      CustodyApiError,
+    )
+  })
+
+  it('trusts the ledger when Custody marks a Batch that landed as replaced', async () => {
+    const { custody, request } = await makeHarness({ ledgerStatus: 'Replaced' })
+
+    const result = await custody.submitBatch(request(batch))
+
+    expect(result.txHash).toBe(OUTER_HASH)
+  })
+
+  it('pre-flights the Batch when dry-run is on, and stops if it fails', async () => {
+    const { custody, recorded, request } = await makeHarness(
+      {
+        dryRun: () =>
+          ok({
+            success: false,
+            type: 'v0_CreateTransactionOrder',
+            errors: ['insufficient funds'],
+          }),
+      },
+      { defaultDryRun: true },
+    )
+
+    await expect(custody.submitBatch(request(batch))).rejects.toThrow(
+      DryRunFailedError,
+    )
+    expect(recorded.dryRuns).toHaveLength(1)
+    expect(recorded.intents).toHaveLength(0)
+  })
+})
+
+describe('RippleCustody.submitBatch with another account’s operation', () => {
+  it('fixes the sequence numbers, checks what Custody asks the co-signer to sign, then proposes with the signature', async () => {
+    const { wallet, account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, ledger, recorded, request } = await makeHarness({
+      dryRun: () => ok(dryRunBody([signerEntry(batch, account.address)])),
+    })
+
+    const result = await custody.submitBatch(request(batch, [account]))
+
+    expect(result.txHash).toBe(OUTER_HASH)
+    // The fee must cover one extra signature.
+    expect(ledger.autofills).toEqual([{ signersCount: 1 }])
+
+    // The dry-run carries explicit sequencing and no signatures yet.
+    expect(recorded.dryRuns).toHaveLength(1)
+    const draft = operationOf(recorded.dryRuns[0])
+    expect(draft.batchSigners).toEqual([])
+    expect(draft.sequencing).toEqual({
+      type: 'AccountSequence',
+      value: OUTER_SEQUENCE,
+    })
+    expect(draft.entries).toMatchObject([
+      {
+        type: 'SubmitterOperation',
+        sequencing: { type: 'AccountSequence', value: OUTER_SEQUENCE + 1 },
+      },
+      {
+        type: 'ParticipantOperation',
+        participant: { type: 'Address', address: account.address },
+        sequencing: { type: 'AccountSequence', value: COSIGNER_SEQUENCE },
+      },
+    ])
+    // A dry-run creates nothing, so it does not use up the intent's id.
+    expect(recorded.dryRuns[0].id).not.toBe(INTENT_ID)
+
+    // The proposal is the same Batch plus the co-signature.
+    expect(recorded.intents).toHaveLength(1)
+    const proposed = operationOf(recorded.intents[0])
+    expect(proposed.entries).toEqual(draft.entries)
+    expect(proposed.batchSigners).toHaveLength(1)
+    const signer = proposed.batchSigners[0]
+    expect(signer.participant).toEqual({
+      type: 'Address',
+      address: account.address,
+    })
+    expect(signer.publicKey).toBe(wallet.publicKey)
+    // The wallet signed with the client library's own idea of the payload; it
+    // verifying against ours shows the two agree.
+    expect(
+      verifyKeypairSignature(
+        batchSigningPayload(fill(batch), account.address),
+        signer.signature as unknown as string,
+        wallet.publicKey,
+      ),
+    ).toBe(true)
+  })
+
+  it('signs nothing when Custody’s payload is not the one this Batch implies', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const tampered = {
+      ...signerEntry(batch, account.address),
+      // The payload of a Batch that pays someone else.
+      signingPayload: batchSigningPayload(
+        fill(
+          batchOf([
+            payment(SUBMITTER),
+            { ...payment(account.address), Amount: '999999' } as Inner,
+          ]),
+        ),
+        account.address,
+      ),
+    }
+    const { custody, recorded, request } = await makeHarness({
+      dryRun: () => ok(dryRunBody([tampered])),
+    })
+    const signBatch = jest.spyOn(account.signer as LocalSigner, 'signBatch')
+
+    const failure = await failureOf(
+      custody.submitBatch(request(batch, [account])),
+    )
+
+    expect(failure).toBeInstanceOf(BatchSigningMismatchError)
+    expect((failure as BatchSigningMismatchError).account).toBe(account.address)
+    expect(signBatch).not.toHaveBeenCalled()
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('signs nothing when Custody asks for a signature from an account outside the Batch', async () => {
+    const { account } = await localCosigner()
+    const stranger = Wallet.generate().classicAddress
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, recorded, request } = await makeHarness({
+      dryRun: () =>
+        ok(
+          dryRunBody([
+            signerEntry(batch, account.address),
+            signerEntry(batch, stranger),
+          ]),
+        ),
+    })
+
+    await expect(
+      custody.submitBatch(request(batch, [account])),
+    ).rejects.toThrow(BatchSigningMismatchError)
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('signs nothing when Custody returns no payload for a co-signer', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, recorded, request } = await makeHarness({
+      dryRun: () => ok(dryRunBody([])),
+    })
+
+    await expect(
+      custody.submitBatch(request(batch, [account])),
+    ).rejects.toThrow(/no signing payload/u)
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('reports a failed dry-run and proposes nothing', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, recorded, request } = await makeHarness({
+      dryRun: () =>
+        ok({
+          success: false,
+          type: 'v0_CreateTransactionOrder',
+          errors: ['sequence already used'],
+        }),
+    })
+
+    await expect(
+      custody.submitBatch(request(batch, [account])),
+    ).rejects.toThrow(DryRunFailedError)
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('reports an instance that returns no signing data', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, request } = await makeHarness()
+
+    await expect(
+      custody.submitBatch(request(batch, [account])),
+    ).rejects.toThrow(/no signing data/u)
+  })
+
+  it('resolves an intent that already exists without signing again', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, ledger, recorded, request } = await makeHarness({
+      batchIntentExists: true,
+    })
+    const signBatch = jest.spyOn(account.signer as LocalSigner, 'signBatch')
+
+    const result = await custody.submitBatch(request(batch, [account]))
+
+    expect(result.txHash).toBe(OUTER_HASH)
+    expect(signBatch).not.toHaveBeenCalled()
+    expect(ledger.autofills).toHaveLength(0)
+    expect(recorded.dryRuns).toHaveLength(0)
+    expect(recorded.intents).toHaveLength(0)
+  })
+
+  it('surfaces a failed lookup of the existing intent', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, request } = await makeHarness({
+      batchIntentLookup: () => status(500, { reason: 'Boom' }),
+    })
+
+    await expect(
+      custody.submitBatch(request(batch, [account])),
+    ).rejects.toThrow(CustodyApiError)
+  })
+
+  it('has a Custody account co-sign through a manifest when raw signing is enabled', async () => {
+    const batch = batchOf([payment(SUBMITTER), payment(CUSTODY_COSIGNER)])
+    const { custody, recorded, request } = await makeHarness(
+      { dryRun: () => ok(dryRunBody([signerEntry(batch, CUSTODY_COSIGNER)])) },
+      { allowRawSigning: true },
+    )
+    const cosigner: Account = {
+      address: CUSTODY_COSIGNER,
+      custodianRef: CUSTODY_COSIGNER_ID,
+      ledgerId: 'xrpl-1',
+      signer: custody,
+    }
+
+    await custody.submitBatch(request(batch, [cosigner]))
+
+    // First the manifest that signs the co-signing payload, then the Batch.
+    expect(recorded.intents).toHaveLength(2)
+    const manifest = payloadOf(recorded.intents[0])
+    expect(manifest).toMatchObject({
+      type: 'v0_SignManifest',
+      accountId: CUSTODY_COSIGNER_ID,
+      ledgerId: 'xrpl-1',
+      content: {
+        type: 'Unsafe',
+        value: Buffer.from(
+          batchSigningPayload(fill(batch), CUSTODY_COSIGNER),
+          'hex',
+        ).toString('base64'),
+      },
+    })
+    expect(manifest.id).not.toBe(INTENT_ID)
+    expect(operationOf(recorded.intents[1]).batchSigners).toEqual([
+      {
+        participant: { type: 'Address', address: CUSTODY_COSIGNER },
+        publicKey: CUSTODY_PUBLIC_KEY,
+        signature: MANIFEST_SIGNATURE.toUpperCase(),
+      },
+    ])
+  })
+})
+
+describe('RippleCustody.signBatch', () => {
+  it('refuses to co-sign when raw signing is disabled', async () => {
+    const { custody, recorded } = await makeHarness()
+    const batch = fill(batchOf([payment(SUBMITTER), payment(CUSTODY_COSIGNER)]))
+
+    await expect(
+      custody.signBatch({
+        batch,
+        account: {
+          address: CUSTODY_COSIGNER,
+          custodianRef: CUSTODY_COSIGNER_ID,
+          signer: custody,
+        },
+      }),
+    ).rejects.toThrow(/allowRawSigning is disabled/u)
+    expect(recorded.intents).toHaveLength(0)
+  })
+})
+
+describe('batchSigningPayload', () => {
+  it('uses the ticket when the Batch has no sequence number', () => {
+    const withSequence = fill(batchOf([payment(SUBMITTER), payment(SUBMITTER)]))
+    const withTicket = { ...withSequence, Sequence: 0, TicketSequence: 77 }
+
+    expect(batchSigningPayload(withTicket, SUBMITTER)).not.toBe(
+      batchSigningPayload(withSequence, SUBMITTER),
+    )
+    expect(batchSigningPayload(withTicket, SUBMITTER)).toBe(
+      batchSigningPayload({ ...withSequence, Sequence: 77 }, SUBMITTER),
+    )
+  })
+})
+
+describe('toCustodyBatchSigner', () => {
+  it('refuses a multi-signed co-signature', () => {
+    expect(() =>
+      toCustodyBatchSigner(
+        { BatchSigner: { Account: CUSTODY_COSIGNER, Signers: [] } },
+        { type: 'Address', address: CUSTODY_COSIGNER },
+      ),
+    ).toThrow(SignerCapabilityError)
+  })
+})

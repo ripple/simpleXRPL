@@ -260,6 +260,28 @@ export interface BatchSignRequest {
 }
 
 /**
+ * A request to submit a whole Batch through a backend that builds and submits
+ * the Batch transaction itself (see {@link Custodian.submitBatch}).
+ */
+export interface BatchSubmitRequest {
+  /**
+   * The outer Batch as the caller described it: the submitting account, the
+   * mode flag and the inner transactions in order. It is not autofilled, so
+   * the backend decides how sequence numbers and the fee are assigned.
+   */
+  readonly batch: Batch
+
+  /**
+   * The accounts, other than the submitter, that must co-sign the Batch.
+   * Empty when every inner transaction belongs to the submitter.
+   */
+  readonly cosigners: readonly Account[]
+
+  /** The submission context; `context.account` is the submitting account. */
+  readonly context: SubmissionContext
+}
+
+/**
  * A signing backend. Each implementation (local, Ripple Custody, Palisade)
  * adapts the canonical xrpl transaction to one backend's API and submission
  * flow, and is the unit of configuration on a client.
@@ -314,6 +336,18 @@ export interface Custodian {
    * account submits. Absent on backends that cannot co-sign a Batch.
    */
   readonly signBatch?: (request: BatchSignRequest) => Promise<BatchSigner>
+
+  /**
+   * Submit a whole Batch and block until the outer transaction is validated.
+   * Present on backends that build the Batch transaction themselves instead of
+   * signing one the SDK assembled; they collect the co-signatures they need
+   * from `cosigners` through each one's {@link Custodian.signBatch}. The result
+   * carries the outer transaction's hash; the inner results are read from the
+   * ledger afterwards.
+   */
+  readonly submitBatch?: (
+    request: BatchSubmitRequest,
+  ) => Promise<SubmissionResult>
 }
 
 /**

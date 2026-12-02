@@ -1,0 +1,250 @@
+import { BatchFlags, GlobalFlags, Wallet } from 'xrpl'
+import type { Batch } from 'xrpl'
+
+import {
+  batchCustomProperties,
+  buildBatchOperation,
+  executionModeOf,
+  toBatchInnerOperation,
+} from '../../../src/custodians/ripple/mapping/batch.js'
+import {
+  IntentValidationError,
+  SignerCapabilityError,
+} from '../../../src/errors.js'
+
+const SUBMITTER = Wallet.generate().classicAddress
+const OTHER = Wallet.generate().classicAddress
+const DESTINATION = Wallet.generate().classicAddress
+
+type Inner = Batch['RawTransactions'][number]['RawTransaction']
+
+/**
+ * An inner XRP payment, flagged the way `batch.submit` flags it.
+ *
+ * @param account - The paying account.
+ * @param overrides - Fields to add or replace.
+ * @returns The inner transaction.
+ */
+function payment(account: string, overrides: Partial<Inner> = {}): Inner {
+  return {
+    TransactionType: 'Payment',
+    Account: account,
+    Destination: DESTINATION,
+    Amount: '1000',
+    Flags: GlobalFlags.tfInnerBatchTxn,
+    ...overrides,
+  } as Inner
+}
+
+/**
+ * An outer Batch from `SUBMITTER` around the given inner transactions.
+ *
+ * @param inners - The inner transactions.
+ * @param overrides - Outer fields to add or replace.
+ * @returns The Batch.
+ */
+function batchOf(
+  inners: readonly Inner[],
+  overrides: Partial<Batch> = {},
+): Batch {
+  return {
+    TransactionType: 'Batch',
+    Account: SUBMITTER,
+    Flags: BatchFlags.tfAllOrNothing,
+    RawTransactions: inners.map((inner) => ({ RawTransaction: inner })),
+    ...overrides,
+  }
+}
+
+describe('executionModeOf', () => {
+  it.each([
+    [BatchFlags.tfAllOrNothing, 'AllOrNothing'],
+    [BatchFlags.tfOnlyOne, 'OnlyOne'],
+    [BatchFlags.tfUntilFailure, 'UntilFailure'],
+    [BatchFlags.tfIndependent, 'Independent'],
+  ])('reads flag %i as %s', (flag, mode) => {
+    expect(executionModeOf(batchOf([], { Flags: flag }))).toBe(mode)
+  })
+
+  it('rejects a Batch with no mode flag', () => {
+    expect(() => executionModeOf(batchOf([], { Flags: 0 }))).toThrow(
+      IntentValidationError,
+    )
+  })
+
+  it('rejects a Batch with two mode flags', () => {
+    const flags = BatchFlags.tfAllOrNothing + BatchFlags.tfOnlyOne
+    expect(() => executionModeOf(batchOf([], { Flags: flags }))).toThrow(
+      IntentValidationError,
+    )
+  })
+})
+
+describe('toBatchInnerOperation', () => {
+  it('maps a native transactor, leaving the inner-Batch flag out', () => {
+    expect(toBatchInnerOperation(payment(SUBMITTER))).toEqual({
+      type: 'Payment',
+      destination: { address: DESTINATION, type: 'Address' },
+      amount: '1000',
+      destinationTag: undefined,
+    })
+  })
+
+  it('completes an MPT lock with the empty list a Batch entry requires', () => {
+    const lock = {
+      TransactionType: 'MPTokenIssuanceSet',
+      Account: SUBMITTER,
+      MPTokenIssuanceID: '00000001ABCDEF0123456789ABCDEF0123456789ABCDEF01',
+      // tfMPTLock alongside the inner-Batch flag.
+      Flags: GlobalFlags.tfInnerBatchTxn + 0x00000001,
+    } as Inner
+
+    expect(toBatchInnerOperation(lock)).toMatchObject({
+      type: 'MPTokenIssuanceSet',
+      flags: ['tfMPTLock'],
+      mutableFlags: [],
+    })
+  })
+
+  it('still rejects a flag the transactor has no Custody name for', () => {
+    const flagged = payment(SUBMITTER, {
+      // tfPartialPayment alongside the inner-Batch flag.
+      Flags: GlobalFlags.tfInnerBatchTxn + 0x00020000,
+    })
+    expect(() => toBatchInnerOperation(flagged)).toThrow(SignerCapabilityError)
+  })
+
+  it('refuses a transactor Custody has no Batch operation for', () => {
+    const cancel = {
+      TransactionType: 'OfferCancel',
+      Account: SUBMITTER,
+      OfferSequence: 7,
+      Flags: GlobalFlags.tfInnerBatchTxn,
+    } as Inner
+    expect(() => toBatchInnerOperation(cancel)).toThrow(
+      /cannot carry OfferCancel inside a Batch/u,
+    )
+  })
+
+  it.each(['Memos', 'SourceTag', 'Delegate', 'TicketSequence'])(
+    'refuses an inner transaction that sets %s, which an entry cannot carry',
+    (field) => {
+      const inner = payment(SUBMITTER, { [field]: 1 })
+      expect(() => toBatchInnerOperation(inner)).toThrow(
+        new RegExp(`Payment\\.${field} inside a Batch`, 'u'),
+      )
+    },
+  )
+})
+
+describe('buildBatchOperation with platform sequencing', () => {
+  it('leaves every sequence number to Custody', () => {
+    const operation = buildBatchOperation({
+      batch: batchOf([payment(SUBMITTER), payment(SUBMITTER)]),
+      sequencing: 'platform',
+    })
+
+    expect(operation.type).toBe('Batch')
+    expect(operation.executionMode).toBe('AllOrNothing')
+    expect(operation.sequencing).toEqual({ type: 'PlatformManaged' })
+    expect(operation.batchSigners).toEqual([])
+    expect(operation.lastLedgerSequence).toBeUndefined()
+    expect(operation.entries).toHaveLength(2)
+    for (const entry of operation.entries) {
+      expect(entry.type).toBe('SubmitterOperation')
+      expect(entry.sequencing).toEqual({ type: 'PlatformManaged' })
+      expect(entry.operation.type).toBe('Payment')
+    }
+  })
+
+  it('refuses another account’s transaction', () => {
+    expect(() =>
+      buildBatchOperation({
+        batch: batchOf([payment(SUBMITTER), payment(OTHER)]),
+        sequencing: 'platform',
+      }),
+    ).toThrow(IntentValidationError)
+  })
+})
+
+describe('buildBatchOperation with explicit sequencing', () => {
+  const filled = batchOf(
+    [payment(SUBMITTER, { Sequence: 11 }), payment(OTHER, { Sequence: 50 })],
+    { Sequence: 10 },
+  )
+
+  it('states the outer and every inner sequence number', () => {
+    const operation = buildBatchOperation({
+      batch: filled,
+      sequencing: 'explicit',
+    })
+
+    expect(operation.sequencing).toEqual({ type: 'AccountSequence', value: 10 })
+    expect(operation.entries).toEqual([
+      {
+        type: 'SubmitterOperation',
+        operation: expect.objectContaining({ type: 'Payment' }),
+        sequencing: { type: 'AccountSequence', value: 11 },
+      },
+      {
+        type: 'ParticipantOperation',
+        participant: { type: 'Address', address: OTHER },
+        operation: expect.objectContaining({ type: 'Payment' }),
+        sequencing: { type: 'AccountSequence', value: 50 },
+      },
+    ])
+  })
+
+  it('bounds the Batch with the last ledger sequence autofill chose', () => {
+    const operation = buildBatchOperation({
+      batch: { ...filled, LastLedgerSequence: 600 },
+      sequencing: 'explicit',
+    })
+    expect(operation.lastLedgerSequence).toBe(600)
+  })
+
+  it('carries the co-signatures it is given', () => {
+    const signer = {
+      participant: { type: 'Address' as const, address: OTHER },
+      publicKey: 'ED00',
+      signature: 'ABCD',
+    }
+    const operation = buildBatchOperation({
+      batch: filled,
+      sequencing: 'explicit',
+      batchSigners: [signer],
+    })
+    expect(operation.batchSigners).toEqual([signer])
+  })
+
+  it('refuses a Batch whose outer sequence was never assigned', () => {
+    expect(() =>
+      buildBatchOperation({
+        batch: { ...filled, Sequence: undefined },
+        sequencing: 'explicit',
+      }),
+    ).toThrow(/must be autofilled/u)
+  })
+
+  it('refuses an inner transaction whose sequence was never assigned', () => {
+    expect(() =>
+      buildBatchOperation({
+        batch: batchOf([payment(SUBMITTER), payment(OTHER)], { Sequence: 10 }),
+        sequencing: 'explicit',
+      }),
+    ).toThrow(/must be autofilled/u)
+  })
+})
+
+describe('batchCustomProperties', () => {
+  it('names the mode and each operation with its account', () => {
+    expect(
+      batchCustomProperties(batchOf([payment(SUBMITTER), payment(OTHER)])),
+    ).toEqual({
+      transactionType: 'Batch',
+      account: SUBMITTER,
+      executionMode: 'AllOrNothing',
+      operations: `Payment (${SUBMITTER}), Payment (${OTHER})`,
+    })
+  })
+})

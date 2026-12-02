@@ -1,0 +1,285 @@
+import { BatchFlags, GlobalFlags } from 'xrpl'
+import type { Batch } from 'xrpl'
+
+import {
+  IntentValidationError,
+  SignerCapabilityError,
+} from '../../../errors.js'
+import type { components } from '../../../generated/custody.js'
+
+import { NATIVE_XRPL_TRANSACTORS, txToOperation } from './xrpl-operations.js'
+
+type BatchOperation = components['schemas']['Core_XrplOperation_Batch']
+type BatchEntry = components['schemas']['Core_BatchEntry']
+type BatchInnerOperation = components['schemas']['Core_BatchInnerOperation']
+type XrplOperation = components['schemas']['Core_XrplOperation']
+type ExecutionMode = components['schemas']['Core_Xrpl_BatchExecutionMode']
+type CustodyBatchSigner = components['schemas']['Core_BatchSigner']
+
+/** An inner transaction as a Batch carries it. */
+type InnerTransaction = Batch['RawTransactions'][number]['RawTransaction']
+
+/** Custody's name for the mode each outer-transaction flag selects. */
+const EXECUTION_MODES: ReadonlyArray<readonly [number, ExecutionMode]> = [
+  [BatchFlags.tfAllOrNothing, 'AllOrNothing'],
+  [BatchFlags.tfOnlyOne, 'OnlyOne'],
+  [BatchFlags.tfUntilFailure, 'UntilFailure'],
+  [BatchFlags.tfIndependent, 'Independent'],
+]
+
+/**
+ * Fields an inner transaction can carry that a Custody Batch entry has no slot
+ * for. On a standalone transaction order the first two travel beside the
+ * operation; inside a Batch nothing does.
+ */
+const UNREPRESENTABLE_INNER_FIELDS = [
+  'Memos',
+  'SourceTag',
+  'Delegate',
+  'Counterparty',
+  'TicketSequence',
+] as const
+
+/**
+ * Read a Batch's mode from its flags.
+ *
+ * @param batch - The outer Batch.
+ * @returns Custody's execution mode.
+ * @throws {@link IntentValidationError} unless exactly one mode flag is set.
+ */
+export function executionModeOf(batch: Batch): ExecutionMode {
+  const flags = typeof batch.Flags === 'number' ? batch.Flags : 0
+  const modes = EXECUTION_MODES.filter(
+    // eslint-disable-next-line no-bitwise -- reading ledger flag bits
+    ([bit]) => (flags & bit) !== 0,
+  ).map(([, mode]) => mode)
+  if (modes.length !== 1) {
+    throw new IntentValidationError(
+      'A Batch must set exactly one mode flag (all-or-nothing, only-one, ' +
+        'until-failure or independent).',
+    )
+  }
+  return modes[0]
+}
+
+/**
+ * Re-type a standalone Custody operation as a Batch entry's operation. The two
+ * schemas are separate, so each native type is listed for the compiler to
+ * check, and the one that differs is completed here.
+ *
+ * @param operation - The standalone operation.
+ * @returns The same operation as a Batch entry carries it, or `undefined` for
+ * an operation type a Batch entry cannot hold.
+ */
+// eslint-disable-next-line complexity -- one case per native operation type
+function asBatchInnerOperation(
+  operation: XrplOperation,
+): BatchInnerOperation | undefined {
+  // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- other operation types fall to `default`, by design
+  switch (operation.type) {
+    case 'AccountSet':
+    case 'Clawback':
+    case 'DepositPreauth':
+    case 'EscrowFinish':
+    case 'MPTokenAuthorize':
+    case 'MPTokenIssuanceCreate':
+    case 'MPTokenIssuanceDestroy':
+    case 'OfferCreate':
+    case 'Payment':
+    case 'TrustSet':
+      return operation
+    case 'MPTokenIssuanceSet':
+      // Required inside a Batch. Custody fills a missing list in as empty,
+      // which would leave the signed request different from the one it reads.
+      return { ...operation, mutableFlags: operation.mutableFlags ?? [] }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Map one inner transaction to the operation of a Custody Batch entry.
+ *
+ * Custody builds the inner transaction itself from this operation, so anything
+ * the operation cannot express would be left out of what is signed. Such
+ * transactions are refused instead; there is no raw-signing fallback inside a
+ * Batch.
+ *
+ * @param inner - The inner transaction (carrying the inner-Batch flag).
+ * @returns The Custody inner operation.
+ * @throws {@link SignerCapabilityError} if Custody has no Batch operation for
+ * the transaction type, or the transaction sets a field it cannot carry.
+ */
+export function toBatchInnerOperation(
+  inner: InnerTransaction,
+): BatchInnerOperation {
+  const transactor = inner.TransactionType
+  if (!NATIVE_XRPL_TRANSACTORS.has(transactor)) {
+    throw new SignerCapabilityError(
+      `Ripple Custody cannot carry ${transactor} inside a Batch: it has no ` +
+        'Batch operation for it. Submit it on its own, or submit the Batch ' +
+        'from a local or external signer.',
+    )
+  }
+  for (const field of UNREPRESENTABLE_INNER_FIELDS) {
+    if (Reflect.get(inner, field) !== undefined) {
+      throw new SignerCapabilityError(
+        `Ripple Custody cannot carry ${transactor}.${field} inside a Batch.`,
+      )
+    }
+  }
+  // The inner-Batch flag marks where the transaction sits, not what it does.
+  // Custody sets it itself, and the per-transactor mappers reject flags they
+  // have no name for, so it is cleared before mapping.
+  const flags = typeof inner.Flags === 'number' ? inner.Flags : 0
+  /* eslint-disable no-bitwise -- clearing one ledger flag bit; `>>> 0` keeps the result unsigned */
+  const operation = txToOperation({
+    ...inner,
+    Flags: (flags & ~GlobalFlags.tfInnerBatchTxn) >>> 0,
+  })
+  /* eslint-enable no-bitwise */
+  const mapped = asBatchInnerOperation(operation)
+  if (mapped === undefined) {
+    throw new SignerCapabilityError(
+      `Ripple Custody cannot carry ${transactor} inside a Batch.`,
+    )
+  }
+  return mapped
+}
+
+/**
+ * Read a sequence number autofill assigned.
+ *
+ * @param sequence - The transaction's `Sequence`.
+ * @param owner - Whose sequence it is, for the error.
+ * @returns The sequence number.
+ * @throws {@link IntentValidationError} if it was never assigned.
+ */
+function requireSequence(sequence: number | undefined, owner: string): number {
+  if (sequence === undefined) {
+    throw new IntentValidationError(
+      `The Batch has no sequence number for ${owner}; it must be autofilled ` +
+        'before it is sent to Ripple Custody with explicit sequencing.',
+    )
+  }
+  return sequence
+}
+
+/**
+ * Build one entry of a Custody Batch: the submitter's own operation, or
+ * another account's.
+ *
+ * @param submitter - The submitting account's address.
+ * @param inner - The inner transaction.
+ * @param explicit - Whether the Batch states its sequence numbers.
+ * @returns The entry.
+ * @throws {@link IntentValidationError} if another account's transaction is
+ * present without explicit sequencing, or a stated sequence is missing.
+ */
+function toBatchEntry(
+  submitter: string,
+  inner: InnerTransaction,
+  explicit: boolean,
+): BatchEntry {
+  const operation = toBatchInnerOperation(inner)
+  if (!explicit) {
+    if (inner.Account !== submitter) {
+      throw new IntentValidationError(
+        `${inner.Account} has a transaction in this Batch, so its sequence ` +
+          'numbers cannot be left to Ripple Custody.',
+      )
+    }
+    return {
+      type: 'SubmitterOperation',
+      operation,
+      sequencing: { type: 'PlatformManaged' },
+    }
+  }
+  const sequencing = {
+    type: 'AccountSequence' as const,
+    value: requireSequence(inner.Sequence, inner.Account),
+  }
+  return inner.Account === submitter
+    ? { type: 'SubmitterOperation', operation, sequencing }
+    : {
+        type: 'ParticipantOperation',
+        participant: { type: 'Address', address: inner.Account },
+        operation,
+        sequencing,
+      }
+}
+
+/** Inputs for {@link buildBatchOperation}. */
+export interface BuildBatchOperationOptions {
+  /** The outer Batch. Autofilled when `sequencing` is `'explicit'`. */
+  readonly batch: Batch
+
+  /**
+   * Who assigns sequence numbers. Custody accepts no mixture:
+   * - `'platform'`: Custody assigns every one. Only possible when every inner
+   *   transaction belongs to the submitter.
+   * - `'explicit'`: the Batch carries them all (from autofill). Required as
+   *   soon as another account has an inner transaction, because that account
+   *   signs over the inner transactions' hashes.
+   */
+  readonly sequencing: 'platform' | 'explicit'
+
+  /** The co-signatures collected so far; none for a dry-run. */
+  readonly batchSigners?: readonly CustodyBatchSigner[]
+}
+
+/**
+ * Build Custody's `Batch` operation from an XRPL Batch.
+ *
+ * @param options - The Batch, the sequencing mode and any co-signatures.
+ * @returns The operation for a `v0_CreateTransactionOrder` intent.
+ * @throws {@link SignerCapabilityError} if an inner transaction cannot be
+ * carried in a Custody Batch.
+ * @throws {@link IntentValidationError} if the mode is unreadable, another
+ * account's transaction is present under platform sequencing, or explicit
+ * sequencing is asked for on a Batch that was not autofilled.
+ */
+export function buildBatchOperation(
+  options: BuildBatchOperationOptions,
+): BatchOperation {
+  const { batch, sequencing } = options
+  const explicit = sequencing === 'explicit'
+  return {
+    type: 'Batch',
+    executionMode: executionModeOf(batch),
+    entries: batch.RawTransactions.map((raw) =>
+      toBatchEntry(batch.Account, raw.RawTransaction, explicit),
+    ),
+    batchSigners: Array.from(options.batchSigners ?? []),
+    // Co-signatures do not cover the expiry, but a co-signed Batch holding
+    // fixed sequence numbers should not stay submittable indefinitely.
+    lastLedgerSequence: explicit ? batch.LastLedgerSequence : undefined,
+    sequencing: explicit
+      ? {
+          type: 'AccountSequence',
+          value: requireSequence(batch.Sequence, batch.Account),
+        }
+      : { type: 'PlatformManaged' },
+  }
+}
+
+/**
+ * Summarize a Batch for the people approving it. Free-form text Custody shows
+ * but never validates.
+ *
+ * @param batch - The outer Batch.
+ * @returns A small string-valued summary.
+ */
+export function batchCustomProperties(
+  batch: Batch,
+): components['schemas']['Core_StringsMap'] {
+  return {
+    transactionType: 'Batch',
+    account: batch.Account,
+    executionMode: executionModeOf(batch),
+    operations: batch.RawTransactions.map(
+      (raw) =>
+        `${raw.RawTransaction.TransactionType} (${raw.RawTransaction.Account})`,
+    ).join(', '),
+  }
+}
