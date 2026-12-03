@@ -681,12 +681,14 @@ export class BatchMismatchError extends SimpleXRPLError {
 }
 
 /**
- * A Batch was submitted and validated, but the SDK could not read what happened
+ * A Batch is validated on the ledger, but the SDK could not read what happened
  * to its inner transactions (the ledger lookups failed or never gave a definite
- * answer).
+ * answer). Thrown by `batch.submit` after the Batch landed, and by
+ * `batch.retrieve`.
  *
- * The Batch is on the ledger: do not submit it again. Look the inner
- * transactions up by hash (`innerHashes`) to see which were applied.
+ * The Batch is on the ledger: if you submitted it, do not submit it again.
+ * Read it with `client.batch.retrieve`, or look the inner transactions up by
+ * hash (`innerHashes`), to see which were applied.
  */
 export class BatchOutcomeUnknownError extends SimpleXRPLError {
   /** The hash of the outer Batch transaction. */
@@ -698,7 +700,7 @@ export class BatchOutcomeUnknownError extends SimpleXRPLError {
   /**
    * Construct a BatchOutcomeUnknownError.
    *
-   * @param details - The submitted Batch's hashes.
+   * @param details - The Batch's hashes.
    * @param details.txHash - The hash of the outer Batch transaction.
    * @param details.innerHashes - The inner transaction hashes, in order.
    * @param options - Optional settings.
@@ -712,10 +714,11 @@ export class BatchOutcomeUnknownError extends SimpleXRPLError {
     options?: { cause?: unknown },
   ) {
     super(
-      `The Batch was submitted and validated (${details.txHash ?? 'hash unknown'}), ` +
-        'but the result of its inner transactions could not be read. Do not ' +
-        'submit it again: look the inner transactions up by hash to see which ' +
-        'were applied.',
+      `The Batch is validated on the ledger (${details.txHash ?? 'hash unknown'}), ` +
+        'but the result of its inner transactions could not be read. If you ' +
+        'submitted it, do not submit it again. Read it with ' +
+        '`client.batch.retrieve`, or look the inner transactions up by hash, ' +
+        'to see which were applied.',
       options,
     )
     this.txHash = details.txHash

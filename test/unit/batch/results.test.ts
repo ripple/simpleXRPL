@@ -274,7 +274,7 @@ describe('resolveBatchSteps', () => {
       expect(unknown.txHash).toBe(OUTER_HASH)
       expect(unknown.innerHashes).toEqual([HASH_A, HASH_B])
       expect(unknown.cause).toBe(error)
-      expect(unknown.message).toMatch(/Do not submit it again/u)
+      expect(unknown.message).toMatch(/do not submit it again/u)
       // It stops at the first inner transaction it cannot settle.
       expect(requests).toHaveLength(5)
     },

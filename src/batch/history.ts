@@ -15,7 +15,24 @@ const DEFAULT_LIST_LIMIT = 20
 const PAGE_SIZE = 200
 
 /** A cursor as `listBatches` hands it out: `<ledger index>:<hash>`. */
-const CURSOR_PATTERN = /^(?<ledgerIndex>\d+):(?<hash>[0-9A-F]{64})$/u
+const CURSOR_PATTERN = /^(?<ledgerIndex>\d{1,10}):(?<hash>[0-9A-F]{64})$/u
+
+/** The highest ledger index there can be: it is a 32-bit number. */
+const MAX_LEDGER_INDEX = 0xffffffff
+
+/**
+ * The errors `account_tx` answers with when the newest ledger asked for is
+ * outside what the server holds: older than its history (the first two, by API
+ * version) or newer than its latest validated ledger.
+ */
+const RANGE_NOT_HELD: ReadonlySet<unknown> = new Set([
+  'lgrIdxsInvalid',
+  'invalidLgrRange',
+  'lgrIdxMalformed',
+])
+
+const NOT_A_CURSOR =
+  '`cursor` must be a cursor returned by an earlier `listBatches` call'
 
 /**
  * Write a position as a cursor.
@@ -36,12 +53,23 @@ function toCursor(position: Position): string {
  */
 function fromCursor(cursor: string): Position {
   const groups = CURSOR_PATTERN.exec(cursor)?.groups
-  if (groups === undefined) {
-    throw new SimpleXRPLError(
-      '`cursor` must be a cursor returned by an earlier `listBatches` call.',
-    )
+  const ledgerIndex = Number(groups?.ledgerIndex)
+  if (groups === undefined || ledgerIndex > MAX_LEDGER_INDEX) {
+    throw new SimpleXRPLError(`${NOT_A_CURSOR}.`)
   }
-  return { ledgerIndex: Number(groups.ledgerIndex), hash: groups.hash }
+  return { ledgerIndex, hash: groups.hash }
+}
+
+/**
+ * The error for a cursor whose transaction is not in the account's history.
+ *
+ * @returns The error.
+ */
+function foreignCursorError(): SimpleXRPLError {
+  return new SimpleXRPLError(
+    `${NOT_A_CURSOR} for the same account: the transaction it names is not ` +
+      "in this account's history.",
+  )
 }
 
 /** The part of an `account_tx` response the list reads. */
@@ -58,7 +86,9 @@ interface AccountTxResponse {
  *
  * It remembers the last transaction it read, which is where a later pass
  * resumes. A pass resumed from a cursor starts at the cursor's ledger, which
- * is validated and so never changes, and skips what the earlier pass read.
+ * is validated and so never changes, and skips what the earlier pass read. The
+ * cursor's own transaction is always in that ledger's part of the history, so
+ * a pass that does not find it there was given another account's cursor.
  */
 class HistoryScan {
   /** The Batches found so far, newest first. */
@@ -121,11 +151,25 @@ class HistoryScan {
   }
 
   /**
+   * Check that a pass resumed from a cursor found the cursor's transaction.
+   * Call it once the history has been read to its end.
+   *
+   * @throws {@link SimpleXRPLError} if the cursor's transaction never came up.
+   */
+  public assertResumed(): void {
+    if (this.resumeAfter !== undefined) {
+      throw foreignCursorError()
+    }
+  }
+
+  /**
    * Whether an earlier pass already read this transaction: everything in the
    * cursor's ledger up to and including the cursor's own transaction.
    *
    * @param position - The transaction's position, if the entry has one.
    * @returns `true` while the pass has not moved past the cursor.
+   * @throws {@link SimpleXRPLError} if the history moves on to an older ledger
+   * before the cursor's transaction comes up.
    */
   private wasReadBefore(position: Position | undefined): boolean {
     const cursor = this.resumeAfter
@@ -133,8 +177,7 @@ class HistoryScan {
       return false
     }
     if (position !== undefined && position.ledgerIndex < cursor.ledgerIndex) {
-      this.resumeAfter = undefined
-      return false
+      throw foreignCursorError()
     }
     if (position?.hash.toUpperCase() === cursor.hash) {
       this.resumeAfter = undefined
@@ -158,16 +201,74 @@ class HistoryScan {
 }
 
 /**
+ * Whether an `account_tx` request failed because the server does not hold the
+ * newest ledger it was asked to start from.
+ *
+ * @param error - What the request threw.
+ * @returns `true` for one of the server's ledger-range errors.
+ */
+function isRangeNotHeld(error: unknown): boolean {
+  const data: unknown = isRecord(error) ? error.data : undefined
+  return isRecord(data) && RANGE_NOT_HELD.has(data.error)
+}
+
+/**
+ * Request one page of an account's history, newest first.
+ *
+ * @param ledger - The ledger to read from.
+ * @param account - The account's r-address.
+ * @param page - Where to read from.
+ * @param page.from - Where an earlier pass stopped, if this one continues it.
+ * @param page.marker - The previous page's marker, after the first page.
+ * @returns The page.
+ * @throws {@link SimpleXRPLError} if the server does not hold the cursor's
+ * ledger. Any other failure is thrown as it is.
+ */
+async function requestPage(
+  ledger: LedgerPort,
+  account: string,
+  page: { readonly from?: Position; readonly marker?: unknown },
+): Promise<AccountTxResponse['result']> {
+  const { from, marker } = page
+  try {
+    const response = await ledger.request<AccountTxResponse>({
+      command: 'account_tx',
+      account,
+      ledger_index_min: -1,
+      ledger_index_max: from?.ledgerIndex ?? -1,
+      forward: false,
+      limit: PAGE_SIZE,
+      ...(marker === undefined ? {} : { marker }),
+    })
+    return response.result
+  } catch (error) {
+    if (from === undefined || !isRangeNotHeld(error)) {
+      throw error
+    }
+    throw new SimpleXRPLError(
+      `The server does not hold ledger ${from.ledgerIndex}, where \`cursor\` ` +
+        'points: it keeps only part of the ledger history, or the cursor ' +
+        'came from another network.',
+      { cause: error },
+    )
+  }
+}
+
+/**
  * Run a pass over an account's history: read page after page until the pass
- * has the Batches it wants or the history ends. The ledger cannot filter an
- * account's history by transaction type, so every transaction is read and the
- * Batches picked out; how many requests that takes depends on how much the
- * account has done since its `limit`-th most recent Batch.
+ * has the Batches it wants or the history the server holds ends. The ledger
+ * cannot filter an account's history by transaction type, so every
+ * transaction is read and the Batches picked out; how many requests that takes
+ * depends on how much the account has done since its `limit`-th most recent
+ * Batch.
  *
  * @param ledger - The ledger to read from.
  * @param scan - The pass.
  * @param from - Where an earlier pass stopped, if this one continues it.
  * @returns Whether history older than what was read remains.
+ * @throws {@link SimpleXRPLError} if the pass continues from a cursor the
+ * server cannot place: see {@link requestPage} and
+ * {@link HistoryScan.assertResumed}.
  */
 async function runScan(
   ledger: LedgerPort,
@@ -177,18 +278,13 @@ async function runScan(
   let marker: unknown
   do {
     // eslint-disable-next-line no-await-in-loop -- each page needs the previous page's marker
-    const response = await ledger.request<AccountTxResponse>({
-      command: 'account_tx',
-      account: scan.account,
-      ledger_index_min: -1,
-      ledger_index_max: from?.ledgerIndex ?? -1,
-      forward: false,
-      limit: PAGE_SIZE,
-      ...(marker === undefined ? {} : { marker }),
-    })
-    scan.read(response.result.transactions ?? [])
-    ;({ marker } = response.result)
+    const page = await requestPage(ledger, scan.account, { from, marker })
+    scan.read(page.transactions ?? [])
+    ;({ marker } = page)
   } while (marker !== undefined && !scan.isFull)
+  if (marker === undefined) {
+    scan.assertResumed()
+  }
   return marker !== undefined || scan.leftUnread
 }
 
@@ -224,17 +320,19 @@ function toListResult(
  *
  * The ledger has no index of an account's Batches, so this reads the account's
  * transactions, newest first, and keeps the Batches. It reads until it has
- * `limit` of them or reaches the start of the account's history. If it stopped
- * at `limit` with history left, the result carries a `cursor`: pass it back to
- * read the Batches that come next.
+ * `limit` of them or reaches the oldest transaction the server holds for the
+ * account; a server that keeps only part of the ledger history does not hold
+ * the oldest ones. If it stopped at `limit` with history left, the result
+ * carries a `cursor`: pass it back to read the Batches that come next.
  *
  * @param host - The client the read runs against.
  * @param params - The account (default: the primary signer's account), the
  * most Batches to return (default: 20), and a cursor to continue from.
  * @returns The Batches' hashes and summaries, and a cursor if more may exist.
  * @throws {@link SimpleXRPLError} if `limit` is not a positive whole number,
- * `cursor` is not one this method returned, or no account is given and there
- * is no primary signer.
+ * `cursor` is not one this method returned for this account, the server no
+ * longer holds the cursor's ledger, or no account is given and there is no
+ * primary signer.
  */
 export async function listBatches(
   host: SubmissionHost,

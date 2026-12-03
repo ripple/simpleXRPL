@@ -98,12 +98,14 @@ interface ReadLedger {
  * @param options.records - `tx` results by transaction hash.
  * @param options.history - The account's transactions, newest first.
  * @param options.pageSize - Entries per `account_tx` page (default: all).
+ * @param options.historyFailure - Thrown by every `account_tx` request.
  * @returns The ledger and its request log.
  */
 function readLedger(options: {
   records?: Readonly<Record<string, Json | Error>>
   history?: readonly Json[]
   pageSize?: number
+  historyFailure?: Error
 }): ReadLedger {
   const requests: LedgerRequest[] = []
   const history = options.history ?? []
@@ -117,6 +119,9 @@ function readLedger(options: {
       async request<T>(req: LedgerRequest): Promise<T> {
         requests.push(req)
         if (req.command === 'account_tx') {
+          if (options.historyFailure !== undefined) {
+            throw options.historyFailure
+          }
           const newest = Number(req.ledger_index_max)
           const range = history.filter(
             (entry) => newest < 0 || ledgerIndexOf(entry) <= newest,
@@ -406,6 +411,27 @@ describe('batch.retrieve', () => {
     expect((error as Error).message).toMatch(/returned a Payment/u)
   })
 
+  it('refuses a Batch that carries an inner transaction it cannot encode', async () => {
+    const unknownType = {
+      ...payment(SUBMITTER.classicAddress, 11),
+      TransactionType: 'SomeFutureTransaction',
+    } as unknown as Inner
+    const { ledger, requests } = readLedger({
+      records: { [OUTER_HASH]: record(batchOf([first, unknownType])) },
+    })
+    const client = await readOnlyClient(ledger)
+
+    const error = await failureOf(client.batch.retrieve({ hash: OUTER_HASH }))
+
+    expect(error).toBeInstanceOf(SimpleXRPLError)
+    expect((error as Error).message).toMatch(
+      /inner transaction this version cannot encode/u,
+    )
+    expect((error as Error).cause).toBeInstanceOf(Error)
+    // Nothing is looked up for a Batch whose inner hashes cannot be worked out.
+    expect(requests).toHaveLength(1)
+  })
+
   it.each(['', 'not-a-hash', 'AB'.repeat(31)])(
     'refuses %p before asking the ledger',
     async (hash) => {
@@ -447,6 +473,9 @@ describe('batch.retrieve', () => {
 
       expect(error).toBeInstanceOf(BatchOutcomeUnknownError)
       expect((error as BatchOutcomeUnknownError).txHash).toBe(OUTER_HASH)
+      // A reader may not be the submitter: the message must not assume it.
+      expect((error as Error).message).toMatch(/^The Batch is validated/u)
+      expect((error as Error).message).toMatch(/If you submitted it/u)
     } finally {
       jest.useRealTimers()
     }
@@ -645,6 +674,59 @@ describe('account.listBatches', () => {
     expect(result.batches).toEqual([hashAt(3), hashAt(20)])
   })
 
+  it('skips what it already returned when a page ends inside the cursor’s ledger', async () => {
+    // Four Batches in one ledger, read two entries per request, with the
+    // cursor on the third: the skipping has to carry over to the second page.
+    const sameLedger = (index: number): Json => ({
+      ...batchEntry(index),
+      ledger_index: 8990,
+    })
+    const { ledger, requests } = readLedger({
+      history: [
+        sameLedger(1),
+        sameLedger(2),
+        sameLedger(3),
+        sameLedger(4),
+        batchEntry(20),
+      ],
+      pageSize: 2,
+    })
+    const client = await signerClient(ledger)
+
+    const result = await client.account.listBatches({
+      cursor: `8990:${hashAt(3)}`,
+    })
+
+    expect(result.batches).toEqual([hashAt(4), hashAt(20)])
+    expect(result.hasMore).toBe(false)
+    expect(requests).toHaveLength(3)
+  })
+
+  it('stops asking for pages once it has `limit` Batches', async () => {
+    const { ledger, requests } = readLedger({
+      history: [
+        batchEntry(1),
+        otherEntry(2),
+        batchEntry(3),
+        otherEntry(4),
+        otherEntry(5),
+        batchEntry(6),
+        otherEntry(7),
+        otherEntry(8),
+      ],
+      pageSize: 2,
+    })
+    const client = await signerClient(ledger)
+
+    const result = await client.account.listBatches({ limit: 2 })
+
+    expect(result.batches).toEqual([hashAt(1), hashAt(3)])
+    // The second page gave it the second Batch; the last two are never read.
+    expect(requests).toHaveLength(2)
+    expect(result.hasMore).toBe(true)
+    expect(result.cursor).toBe(`8997:${hashAt(3)}`)
+  })
+
   it('walks the whole history, one cursor at a time, without repeats', async () => {
     const history = [
       batchEntry(1),
@@ -725,6 +807,69 @@ describe('account.listBatches', () => {
     expect(result.cursor).toBe(`8999:${hashAt(1)}`)
   })
 
+  it.each([
+    ['in an older ledger than the account’s next transaction', 8995],
+    ['in a ledger older than the account’s whole history', 100],
+  ])(
+    'refuses a cursor from another account’s history: %s',
+    async (_name, ledgerIndex) => {
+      // The cursor names a transaction this account's history does not hold,
+      // so there is no telling which of that ledger's Batches came before it.
+      const { ledger } = readLedger({
+        history: [batchEntry(1), batchEntry(2), batchEntry(8), batchEntry(9)],
+      })
+      const client = await signerClient(ledger)
+
+      const error = await failureOf(
+        client.account.listBatches({
+          cursor: `${ledgerIndex}:${'F'.repeat(64)}`,
+        }),
+      )
+
+      expect(error).toBeInstanceOf(SimpleXRPLError)
+      expect((error as Error).message).toMatch(/for the same account/u)
+    },
+  )
+
+  it.each(['lgrIdxsInvalid', 'invalidLgrRange', 'lgrIdxMalformed'])(
+    'says the server does not hold the cursor’s ledger when it answers %s',
+    async (code) => {
+      const refused = Object.assign(new Error(code), { data: { error: code } })
+      const { ledger } = readLedger({ historyFailure: refused })
+      const client = await signerClient(ledger)
+
+      const error = await failureOf(
+        client.account.listBatches({ cursor: `100:${hashAt(2)}` }),
+      )
+
+      expect(error).toBeInstanceOf(SimpleXRPLError)
+      expect((error as Error).message).toMatch(
+        /server does not hold ledger 100/u,
+      )
+      expect((error as Error).cause).toBe(refused)
+    },
+  )
+
+  it('passes on any other history failure as it is', async () => {
+    const failure = Object.assign(new Error('slowDown'), {
+      data: { error: 'slowDown' },
+    })
+    const { ledger } = readLedger({ historyFailure: failure })
+    const client = await signerClient(ledger)
+
+    await expect(
+      client.account.listBatches({ cursor: `100:${hashAt(2)}` }),
+    ).rejects.toBe(failure)
+    // Without a cursor the range is the server's own, so nothing is reworded.
+    const rangeError = Object.assign(new Error('x'), {
+      data: { error: 'lgrIdxMalformed' },
+    })
+    const client2 = await signerClient(
+      readLedger({ historyFailure: rangeError }).ledger,
+    )
+    await expect(client2.account.listBatches()).rejects.toBe(rangeError)
+  })
+
   it.each([0, -1, 1.5, Number.NaN])('refuses a limit of %p', async (limit) => {
     const { ledger, requests } = readLedger({})
     const client = await signerClient(ledger)
@@ -735,16 +880,21 @@ describe('account.listBatches', () => {
     expect(requests).toHaveLength(0)
   })
 
-  it.each(['', 'next', `x:${'A'.repeat(64)}`, '8998:ABC'])(
-    'refuses %p as a cursor',
-    async (cursor) => {
-      const { ledger, requests } = readLedger({})
-      const client = await signerClient(ledger)
+  it.each([
+    '',
+    'next',
+    `x:${'A'.repeat(64)}`,
+    '8998:ABC',
+    // A ledger index is a 32-bit number; a larger one never gets an answer.
+    `4294967296:${'A'.repeat(64)}`,
+    `99999999999:${'A'.repeat(64)}`,
+  ])('refuses %p as a cursor', async (cursor) => {
+    const { ledger, requests } = readLedger({})
+    const client = await signerClient(ledger)
 
-      await expect(client.account.listBatches({ cursor })).rejects.toThrow(
-        /returned by an earlier `listBatches` call/u,
-      )
-      expect(requests).toHaveLength(0)
-    },
-  )
+    await expect(client.account.listBatches({ cursor })).rejects.toThrow(
+      /returned by an earlier `listBatches` call/u,
+    )
+    expect(requests).toHaveLength(0)
+  })
 })

@@ -84,7 +84,8 @@ result.intent.steps // one per operation: hash, result, applied
   `submit` throws `BatchFailedError`.
 - **If the results can't be read back:** `submit` throws
   `BatchOutcomeUnknownError`. The Batch is already on the ledger, so don't send
-  it again; check the `innerHashes` it carries.
+  it again; read it with `batch.retrieve`, or check the `innerHashes` the error
+  carries.
 - **Checks run against the ledger as it is now.** A method's own pre-checks
   don't see what an earlier operation in the same Batch will change. For
   example, `token.destroy` is refused while tokens are outstanding, even if an
@@ -115,17 +116,18 @@ recent.cursor // set when older history remains; pass it back to continue
 
 - **`batch.retrieve`** reports every inner transaction, including the ones the
   mode left out. Those aren't on the ledger at all; they're listed with the
-  result `notApplied`. `data` is `undefined` if no validated transaction has
-  that hash, and a hash that names another kind of transaction throws.
+  result `notApplied`. `data` is `undefined` if the server has no validated
+  transaction with that hash, and a hash that names another kind of
+  transaction throws.
 - **`account.listBatches`** lists the Batches an account submitted (default:
   the primary account, 20 Batches). The ledger can't filter an account's
   history by transaction type, so the SDK reads the account's transactions,
   newest first, and keeps the Batches. It reads until it has `limit` Batches or
-  reaches the start of the account's history, so a call takes longer on an
-  account that has done a lot since its last Batches.
+  reaches the oldest transaction the server holds for the account, so a call
+  takes longer on an account that has done a lot since its last Batches.
 - **Paging:** `cursor` is optional. When a call stops at `limit` with history
-  left, the result has `hasMore: true` and a `cursor`; pass it back to read the
-  Batches that come next:
+  left, the result has `hasMore: true` and a `cursor`; pass it back for the
+  same account to read the Batches that come next:
 
   ```ts
   let page = await client.account.listBatches()
@@ -135,6 +137,12 @@ recent.cursor // set when older history remains; pass it back to continue
     all.push(...page.data)
   }
   ```
+
+- **Servers with partial history:** both reads see only what the server
+  holds. On a server that keeps only part of the ledger history, an older
+  Batch reads as `data: undefined`, `hasMore: false` means the end of what the
+  server holds, and a cursor into a ledger it has dropped is refused. Use a
+  full-history server to read an account's whole history.
 
 See [`examples/14-batch.ts`](./examples/14-batch.ts).
 

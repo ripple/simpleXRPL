@@ -43,11 +43,16 @@ export interface BatchLedger extends LedgerPort {
  * `undefined` (the entry, not the array) means the ledger did not apply it.
  * Defaults to every inner transaction succeeding.
  *
+ * `innerParents` is the Batch the ledger says applied each inner transaction
+ * (`ParentBatchID` in its metadata), by position. Defaults to the outer Batch,
+ * which is what xrpld records.
+ *
  * `lookupFailure`, when set, is thrown by every inner-transaction lookup.
  */
 export interface BatchLedgerOptions {
   readonly lookupFailure?: Error
   readonly innerResults?: ReadonlyArray<string | undefined>
+  readonly innerParents?: ReadonlyArray<string | undefined>
 }
 
 /**
@@ -149,7 +154,13 @@ export function batchLedger(options: BatchLedgerOptions = {}): BatchLedger {
           throw txnNotFound(true)
         }
         return {
-          result: { validated: true, meta: { TransactionResult: result } },
+          result: {
+            validated: true,
+            meta: {
+              TransactionResult: result,
+              ParentBatchID: options.innerParents?.[index] ?? OUTER_HASH,
+            },
+          },
         } as unknown as T
       }
       if (req.command === 'account_info') {

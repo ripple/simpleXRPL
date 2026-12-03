@@ -10,6 +10,7 @@ import {
   notFoundVerdict,
   resolveBatchSteps,
 } from './results.js'
+import type { LandedBatch } from './results.js'
 import type {
   BatchMode,
   BatchRetrieveParams,
@@ -138,6 +139,41 @@ function transactionTypeOf(record: Readonly<Record<string, unknown>>): string {
 }
 
 /**
+ * Read a validated `tx` result as a Batch, with the hash of each of its inner
+ * transactions.
+ *
+ * @param batchID - The transaction's hash, for the error.
+ * @param record - The `tx` result.
+ * @returns The Batch's facts and its inner transactions.
+ * @throws {@link SimpleXRPLError} if the transaction is not a Batch, or carries
+ * an inner transaction this version of the SDK cannot encode, which it must
+ * to work out that transaction's hash.
+ */
+function readableBatchOf(
+  batchID: string,
+  record: Readonly<Record<string, unknown>>,
+): { readonly recorded: RecordedBatch; readonly landed: LandedBatch } {
+  const recorded = recordedBatchOf(record)
+  let landed: LandedBatch | undefined
+  try {
+    landed = landedBatchOf(record)
+  } catch (error) {
+    throw new SimpleXRPLError(
+      `Transaction ${batchID} is a Batch the SDK cannot read: it carries an ` +
+        'inner transaction this version cannot encode.',
+      { cause: error },
+    )
+  }
+  if (landed === undefined || recorded === undefined) {
+    throw new SimpleXRPLError(
+      `Transaction ${batchID} is not a Batch the SDK can read: the ledger ` +
+        `returned a ${transactionTypeOf(record)}.`,
+    )
+  }
+  return { recorded, landed }
+}
+
+/**
  * Fetch a Batch from the ledger by the hash of its outer transaction, with
  * what happened to each inner transaction. No signer required.
  *
@@ -147,10 +183,10 @@ function transactionTypeOf(record: Readonly<Record<string, unknown>>): string {
  *
  * @param host - The client the read runs against.
  * @param params - The outer transaction's hash.
- * @returns The Batch, or `data: undefined` if no validated transaction has
- * that hash.
+ * @returns The Batch, or `data: undefined` if the server has no validated
+ * transaction with that hash.
  * @throws {@link SimpleXRPLError} if `hash` is not a transaction hash, or the
- * transaction it names is not a Batch.
+ * transaction it names is not a Batch the SDK can read.
  * @throws {@link BatchOutcomeUnknownError} if the Batch was found but the
  * ledger gave no definite answer for one of its inner transactions.
  */
@@ -168,14 +204,7 @@ export async function retrieveBatch(
   if (record === undefined) {
     return { batchID, data: undefined }
   }
-  const landed = landedBatchOf(record)
-  const recorded = recordedBatchOf(record)
-  if (landed === undefined || recorded === undefined) {
-    throw new SimpleXRPLError(
-      `Transaction ${batchID} is not a Batch the SDK can read: the ledger ` +
-        `returned a ${transactionTypeOf(record)}.`,
-    )
-  }
+  const { recorded, landed } = readableBatchOf(batchID, record)
   const { account, mode, result, ledgerIndex } = recorded
   const inner = await resolveBatchSteps({
     ledger: host.ledger,

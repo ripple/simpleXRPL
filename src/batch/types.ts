@@ -234,7 +234,9 @@ export interface BatchRetrieveResult {
   readonly batchID: string
 
   /**
-   * The Batch, or `undefined` if no validated transaction has that hash.
+   * The Batch, or `undefined` if the server has no validated transaction with
+   * that hash. A server that keeps only part of the ledger history answers the
+   * same way for a Batch older than what it holds.
    */
   readonly data: BatchData | undefined
 }
@@ -258,7 +260,8 @@ export interface BatchListParams {
   /**
    * Optional: the `cursor` of an earlier result for the same account, to read
    * the Batches that come after the ones it returned. Omit it to start from
-   * the account's newest transaction.
+   * the account's newest transaction. A cursor from another account, or one
+   * that points at a ledger the server no longer holds, is refused.
    */
   readonly cursor?: string
 }
@@ -295,7 +298,10 @@ export interface BatchListResult {
   /**
    * Whether the search stopped at `limit` with older history left to read, so
    * the account may have older Batches than these. `false` means the list
-   * reaches back to the start of the account's history.
+   * reaches back to the oldest transaction the server holds for the account.
+   * That is the start of the account's history on a full-history server; a
+   * server that keeps only part of the ledger history may be missing older
+   * Batches.
    */
   readonly hasMore: boolean
 

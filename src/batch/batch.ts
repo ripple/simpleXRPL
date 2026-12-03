@@ -329,10 +329,11 @@ export class Batch {
    * listed with the result `notApplied`.
    *
    * @param params - The outer transaction's hash.
-   * @returns The Batch, or `data: undefined` if no validated transaction has
-   * that hash.
+   * @returns The Batch, or `data: undefined` if the server has no validated
+   * transaction with that hash. A server that keeps only part of the ledger
+   * history answers the same way for a Batch older than what it holds.
    * @throws {@link SimpleXRPLError} if `hash` is not a transaction hash, or
-   * the transaction it names is not a Batch.
+   * the transaction it names is not a Batch the SDK can read.
    * @throws {@link BatchOutcomeUnknownError} if the Batch was found but its
    * inner results could not be read.
    */
