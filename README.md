@@ -95,6 +95,47 @@ result.intent.steps // one per operation: hash, result, applied
   [Batch in the Custody guide](./docs/ripple-custody.md#batch)). Palisade
   accounts can't submit or co-sign a Batch yet.
 
+### Reading a Batch back
+
+Two reads fetch Batches from the ledger. Neither needs a signer, and the Batch
+doesn't have to come from this client.
+
+```ts
+const { data } = await client.batch.retrieve({ hash })
+
+data?.outer // hash, account, mode, result, ledgerIndex
+data?.status // 'success' | 'partial' | 'failed'
+data?.inner // one per inner transaction: hash, result, applied
+
+const recent = await client.account.listBatches({ limit: 5 })
+
+recent.data // newest first: hash, mode, result, ledgerIndex, innerCount
+recent.cursor // set when older history remains; pass it back to continue
+```
+
+- **`batch.retrieve`** reports every inner transaction, including the ones the
+  mode left out. Those aren't on the ledger at all; they're listed with the
+  result `notApplied`. `data` is `undefined` if no validated transaction has
+  that hash, and a hash that names another kind of transaction throws.
+- **`account.listBatches`** lists the Batches an account submitted (default:
+  the primary account, 20 Batches). The ledger can't filter an account's
+  history by transaction type, so the SDK reads the account's transactions,
+  newest first, and keeps the Batches. It reads until it has `limit` Batches or
+  reaches the start of the account's history, so a call takes longer on an
+  account that has done a lot since its last Batches.
+- **Paging:** `cursor` is optional. When a call stops at `limit` with history
+  left, the result has `hasMore: true` and a `cursor`; pass it back to read the
+  Batches that come next:
+
+  ```ts
+  let page = await client.account.listBatches()
+  const all = [...page.data]
+  while (page.cursor !== undefined) {
+    page = await client.account.listBatches({ cursor: page.cursor })
+    all.push(...page.data)
+  }
+  ```
+
 See [`examples/14-batch.ts`](./examples/14-batch.ts).
 
 ## Native operations and the raw-signing fallback

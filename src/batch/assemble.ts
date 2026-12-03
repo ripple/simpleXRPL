@@ -19,6 +19,26 @@ const MODE_FLAGS: Readonly<Record<BatchMode, number>> = {
   independent: BatchFlags.tfIndependent,
 }
 
+/**
+ * Read a Batch's mode back from the flags the ledger recorded.
+ *
+ * @param flags - The outer Batch's `Flags`.
+ * @returns The mode, or `undefined` unless exactly one mode flag is set.
+ */
+export function batchModeOfFlags(flags: unknown): BatchMode | undefined {
+  const value = typeof flags === 'number' ? flags : 0
+  const modes = Object.entries(MODE_FLAGS)
+    // eslint-disable-next-line no-bitwise -- reading ledger flag bits
+    .filter(([, flag]) => (value & flag) !== 0)
+    .map(([mode]) => mode)
+  if (modes.length !== 1) {
+    return undefined
+  }
+  const [mode] = modes
+  assertBatchMode(mode)
+  return mode
+}
+
 /** An inner transaction as a Batch carries it. */
 type InnerTransaction = Batch['RawTransactions'][number]['RawTransaction']
 
