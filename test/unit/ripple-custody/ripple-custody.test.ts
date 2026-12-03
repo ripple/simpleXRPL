@@ -462,6 +462,41 @@ describe('RippleCustody.sign', () => {
     ).rejects.toThrow(IntentPendingError)
   })
 
+  it('spends one time budget across the intent wait and the signature wait', async () => {
+    jest.useFakeTimers()
+    try {
+      let intentReads = 0
+      const { custody } = await makeCustody(
+        {
+          // Executed on the third read, three seconds in.
+          intentGet() {
+            intentReads += 1
+            return ok(
+              intentBody('intent-1', intentReads < 3 ? 'Open' : 'Executed'),
+            )
+          },
+          manifestGet: () => status(404, {}),
+        },
+        { allowRawSigning: true },
+      )
+
+      let error: unknown
+      const settled = custody
+        .sign(OFFER_CANCEL_TX, makeContext(custody, { timeoutMs: 4000 }))
+        .catch((caught: unknown) => {
+          error = caught
+        })
+      // The whole budget and no more: a signature wait with a budget of its
+      // own would still be running.
+      await jest.advanceTimersByTimeAsync(4000)
+      await settled
+
+      expect(error).toBeInstanceOf(IntentPendingError)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('runs a dry-run before the real intent, and skips submission on failure', async () => {
     const { custody, http } = await makeCustody(
       {

@@ -109,9 +109,6 @@ async function buildManifestEnvelope(options: SignRawOptions): Promise<{
  */
 const SIGNATURE_SCHEDULE: PollSchedule = { initialMs: 1000, maxMs: 4000 }
 
-/** How long to wait for an executed manifest's signature. */
-const SIGNATURE_TIMEOUT_MS = 60_000
-
 /** HTTP status for a manifest Custody has not recorded yet. */
 const HTTP_NOT_FOUND = 404
 
@@ -164,13 +161,14 @@ export interface ManifestSignatureRequest {
   readonly accountId: string
   /** The manifest id (the envelope's own id). */
   readonly manifestId: string
-  /** How long to wait for the signature; a minute when omitted. */
-  readonly timeoutMs?: number
+  /** How long to wait, in milliseconds. */
+  readonly timeoutMs: number
 }
 
 /**
  * Fetch an executed manifest's raw signature, waiting for the vault to produce
- * it: the intent reports `Executed` before the signature is stored.
+ * it: the intent reports `Executed` before the signature is stored. The last
+ * read lands on the deadline, so the whole budget is used.
  *
  * @param state - The custodian's construction state.
  * @param request - The account, the manifest and the time to wait.
@@ -180,29 +178,61 @@ export interface ManifestSignatureRequest {
  * @throws {@link SignerCapabilityError} if the manifest holds something other
  * than a raw signature.
  */
-export async function fetchManifestSignature(
+async function fetchManifestSignature(
   state: RippleCustodyState,
   request: ManifestSignatureRequest,
 ): Promise<string> {
   const { accountId, manifestId } = request
-  const deadline = Date.now() + (request.timeoutMs ?? SIGNATURE_TIMEOUT_MS)
+  const deadline = Date.now() + request.timeoutMs
   for (let attempt = 0; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop -- sequential polling
     const signature = await readManifestSignature(state, accountId, manifestId)
     if (signature !== undefined) {
       return signature
     }
-    const delay = pollDelayMs(attempt, SIGNATURE_SCHEDULE)
-    if (Date.now() + delay >= deadline) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
       throw new IntentPendingError(
         manifestId,
         'ripple-custody',
         'Executed, signature not available yet',
       )
     }
+    const delay = Math.min(pollDelayMs(attempt, SIGNATURE_SCHEDULE), remaining)
     // eslint-disable-next-line no-await-in-loop -- sequential polling
     await sleep(delay)
   }
+}
+
+/**
+ * Wait for a proposed manifest intent to execute and then for its signature,
+ * both inside one time budget: the signature wait gets only what the intent
+ * wait left over, so the caller never waits longer than it asked to.
+ *
+ * @param state - The custodian's construction state.
+ * @param request - The account, the manifest and the total time to wait.
+ * @returns The signature, base64-encoded.
+ * @throws {@link IntentValidationError} if the intent is rejected, expires or
+ * fails.
+ * @throws {@link IntentPendingError} if the budget runs out first.
+ */
+export async function awaitManifestSignature(
+  state: RippleCustodyState,
+  request: ManifestSignatureRequest,
+): Promise<string> {
+  const { accountId, manifestId, timeoutMs } = request
+  const deadline = Date.now() + timeoutMs
+  await pollIntentUntilExecuted({
+    client: state.client,
+    domainId: state.domainId,
+    intentId: manifestId,
+    timeoutMs,
+  })
+  return fetchManifestSignature(state, {
+    accountId,
+    manifestId,
+    timeoutMs: Math.max(0, deadline - Date.now()),
+  })
 }
 
 /**
@@ -225,16 +255,9 @@ export async function signRawTransaction(
   await maybeDryRun(body.request.payload, body.request.customProperties)
   await state.client.post('/v1/intents', body)
 
-  const manifestId = body.request.id
-  await pollIntentUntilExecuted({
-    client: state.client,
-    domainId: state.domainId,
-    intentId: manifestId,
-    timeoutMs: ctx.timeoutMs ?? state.defaultTimeoutMs,
-  })
-  const signatureBase64 = await fetchManifestSignature(state, {
+  const signatureBase64 = await awaitManifestSignature(state, {
     accountId,
-    manifestId,
+    manifestId: body.request.id,
     timeoutMs: ctx.timeoutMs ?? state.defaultTimeoutMs,
   })
   return assembleSignedTransaction(preparedTx, signatureBase64)

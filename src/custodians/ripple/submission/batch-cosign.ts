@@ -19,8 +19,7 @@ import { describeOperations } from '../mapping/batch.js'
 import { buildSignManifestIntentBody } from '../mapping/manifest-envelope.js'
 
 import { resolveSigningPublicKey } from './account-key.js'
-import { pollIntentUntilExecuted } from './intent-polling.js'
-import { fetchManifestSignature } from './raw-flow.js'
+import { awaitManifestSignature } from './raw-flow.js'
 import { base64ToUpperHex } from './raw-sign.js'
 
 type BatchSigningData = components['schemas']['Core_ApiBatchSigningData']
@@ -303,17 +302,10 @@ async function signThroughManifest(
   const body = await buildCosignManifest(options, payload)
   await state.client.post('/v1/intents', body)
 
-  const manifestId = body.request.id
-  await pollIntentUntilExecuted({
-    client: state.client,
-    domainId: state.domainId,
-    intentId: manifestId,
-    timeoutMs: state.defaultTimeoutMs,
-  })
   return base64ToUpperHex(
-    await fetchManifestSignature(state, {
+    await awaitManifestSignature(state, {
       accountId,
-      manifestId,
+      manifestId: body.request.id,
       timeoutMs: state.defaultTimeoutMs,
     }),
   )
