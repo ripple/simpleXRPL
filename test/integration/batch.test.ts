@@ -88,6 +88,9 @@ describe('Batch (live testnet)', () => {
   let bob: string
   let carol: string
 
+  /** The hash of every Batch Alice submits, oldest first. */
+  const aliceBatches: string[] = []
+
   beforeAll(async () => {
     const fixture = await fundedClientWithSigners(3)
     ;({ client } = fixture)
@@ -125,6 +128,22 @@ describe('Batch (live testnet)', () => {
         expect(step.result).toBe('tesSUCCESS')
         expect(step.applied).toBe(true)
       }
+
+      // The same Batch, read back from the ledger by hash.
+      aliceBatches.push(result.txHash as string)
+      const read = await client.batch.retrieve({
+        hash: result.txHash as string,
+      })
+      expect(read.batchID).toBe(result.txHash)
+      expect(read.data?.outer).toEqual({
+        hash: result.txHash,
+        account: alice,
+        mode: 'allOrNothing',
+        result: 'tesSUCCESS',
+        ledgerIndex: expect.any(Number),
+      })
+      expect(read.data?.status).toBe('success')
+      expect(read.data?.inner).toEqual(result.intent.steps)
     },
     LIVE_TIMEOUT_MS,
   )
@@ -149,6 +168,13 @@ describe('Batch (live testnet)', () => {
         expect(step.result).toBe(BATCH_NOT_APPLIED)
         expect(step.applied).toBe(false)
       }
+
+      // Read back, the outer transaction succeeded and nothing inside it did.
+      aliceBatches.push(error.txHash as string)
+      const read = await client.batch.retrieve({ hash: error.txHash as string })
+      expect(read.data?.outer.result).toBe('tesSUCCESS')
+      expect(read.data?.status).toBe('failed')
+      expect(read.data?.inner).toEqual(error.outcome.steps)
     },
     LIVE_TIMEOUT_MS,
   )
@@ -167,6 +193,14 @@ describe('Batch (live testnet)', () => {
       // A tec result fails, but is recorded on the ledger and uses a sequence.
       expect(unfunded.result).toMatch(/^tec/u)
       expect(unfunded.applied).toBe(true)
+
+      aliceBatches.push(result.txHash as string)
+      const read = await client.batch.retrieve({
+        hash: result.txHash as string,
+      })
+      expect(read.data?.outer.mode).toBe('independent')
+      expect(read.data?.status).toBe('partial')
+      expect(read.data?.inner).toEqual(result.intent.steps)
     },
     LIVE_TIMEOUT_MS,
   )
@@ -187,6 +221,14 @@ describe('Batch (live testnet)', () => {
         false,
       ])
       expect(result.intent.steps[2].result).toBe(BATCH_NOT_APPLIED)
+
+      // The transaction the mode left out is not on the ledger, and is still
+      // listed when the Batch is read back.
+      aliceBatches.push(result.txHash as string)
+      const read = await client.batch.retrieve({
+        hash: result.txHash as string,
+      })
+      expect(read.data?.inner).toEqual(result.intent.steps)
     },
     LIVE_TIMEOUT_MS,
   )
@@ -208,6 +250,54 @@ describe('Batch (live testnet)', () => {
         bob,
         carol,
       ])
+      aliceBatches.push(result.txHash as string)
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'lists the Batches an account submitted, newest first, with no signer',
+    async () => {
+      expect(aliceBatches.length).toBeGreaterThan(0)
+      const reader = await SimpleXRPL.init({
+        xrpldUrl: TESTNET_WS,
+        ledger: new XrplLedger(TESTNET_WS),
+      })
+      try {
+        const listed = await reader.account.listBatches({ account: alice })
+
+        expect(listed.batches).toEqual(Array.from(aliceBatches).reverse())
+        expect(listed.hasMore).toBe(false)
+        expect(listed.cursor).toBeUndefined()
+        for (const batch of listed.data) {
+          expect(batch.result).toBe('tesSUCCESS')
+          expect(batch.ledgerIndex).toEqual(expect.any(Number))
+          expect(batch.innerCount).toBeGreaterThanOrEqual(2)
+        }
+        // Bob co-signed one of those Batches but submitted none himself.
+        const bobs = await reader.account.listBatches({ account: bob })
+        expect(bobs.batches).toEqual([])
+
+        // One Batch per call, following the cursor to the start of history.
+        const walked: string[] = []
+        let page = await reader.account.listBatches({
+          account: alice,
+          limit: 1,
+        })
+        walked.push(...page.batches)
+        while (page.cursor !== undefined) {
+          // eslint-disable-next-line no-await-in-loop -- each call needs the previous cursor
+          page = await reader.account.listBatches({
+            account: alice,
+            limit: 1,
+            cursor: page.cursor,
+          })
+          walked.push(...page.batches)
+        }
+        expect(walked).toEqual(listed.batches)
+      } finally {
+        await reader.disconnect()
+      }
     },
     LIVE_TIMEOUT_MS,
   )

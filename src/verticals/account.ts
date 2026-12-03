@@ -3,6 +3,8 @@ import { AccountSetAsfFlags, Wallet } from 'xrpl'
 import type { AccountSet, DepositPreauth, Payment, SetRegularKey } from 'xrpl'
 
 import { toDrops } from '../amount/amount.js'
+import { listBatches } from '../batch/history.js'
+import type { BatchListParams, BatchListResult } from '../batch/types.js'
 import type { SubmissionResult } from '../domain/index.js'
 import { SimpleXRPLError } from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
@@ -112,6 +114,38 @@ export class AccountVertical {
       this.host,
       readAccountAddress(this.host, params?.account),
     )
+  }
+
+  /**
+   * List Batches an account submitted, newest first. No signer required. Each
+   * entry is a summary; `client.batch.retrieve` reads what happened to a
+   * Batch's inner transactions.
+   *
+   * The ledger has no index of an account's Batches, so this reads the
+   * account's transactions, newest first, and keeps the Batches. It reads
+   * until it has `limit` of them or reaches the oldest transaction the server
+   * holds for the account, so the number of requests grows with how active
+   * the account is. A server that keeps only part of the ledger history does
+   * not hold the account's oldest transactions. If it stopped at `limit` with
+   * history left, the result carries a `cursor`; pass it back to read the
+   * Batches that come next:
+   *
+   * ```ts
+   * let page = await client.account.listBatches()
+   * while (page.cursor !== undefined) {
+   *   page = await client.account.listBatches({ cursor: page.cursor })
+   * }
+   * ```
+   *
+   * @param params - The account (default: the primary signer's account), the
+   * most Batches to return (default: 20), and a cursor to continue from.
+   * @returns The Batches' hashes and summaries, and a cursor if more may exist.
+   * @throws {@link SimpleXRPLError} if `limit` is not a positive whole
+   * number, `cursor` is not one this method returned for this account, or the
+   * server no longer holds the cursor's ledger.
+   */
+  public async listBatches(params?: BatchListParams): Promise<BatchListResult> {
+    return listBatches(this.host, params)
   }
 
   /**

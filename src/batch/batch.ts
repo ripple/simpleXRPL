@@ -25,6 +25,7 @@ import {
 } from './assemble.js'
 import { captureBatch } from './capture.js'
 import type { BatchCapture } from './capture.js'
+import { retrieveBatch } from './reads.js'
 import {
   deriveBatchStatus,
   assertLandedBatchMatches,
@@ -36,6 +37,8 @@ import type {
   BatchMode,
   BatchOperation,
   BatchOutcome,
+  BatchRetrieveParams,
+  BatchRetrieveResult,
   BatchStep,
   BatchSubmitOptions,
 } from './types.js'
@@ -306,6 +309,38 @@ export class Batch {
       { ...result, idempotencyKey: context.idempotencyKey },
       outcome,
     )
+  }
+
+  /**
+   * Read a Batch back from the ledger by the hash of its outer transaction:
+   * who submitted it, in which mode, and what happened to each inner
+   * transaction. No signer required, and the Batch need not have been
+   * submitted through this client.
+   *
+   * ```ts
+   * const { data } = await client.batch.retrieve({ hash })
+   * data?.status // 'success' | 'partial' | 'failed'
+   * data?.inner // one entry per inner transaction: hash, result, applied
+   * ```
+   *
+   * The outer transaction's own result is `tesSUCCESS` even when inner
+   * transactions failed, so read the outcome from `status` and `inner`. An
+   * inner transaction the mode left out is not on the ledger at all; it is
+   * listed with the result `notApplied`.
+   *
+   * @param params - The outer transaction's hash.
+   * @returns The Batch, or `data: undefined` if the server has no validated
+   * transaction with that hash. A server that keeps only part of the ledger
+   * history answers the same way for a Batch older than what it holds.
+   * @throws {@link SimpleXRPLError} if `hash` is not a transaction hash, or
+   * the transaction it names is not a Batch the SDK can read.
+   * @throws {@link BatchOutcomeUnknownError} if the Batch was found but its
+   * inner results could not be read.
+   */
+  public async retrieve(
+    params: BatchRetrieveParams,
+  ): Promise<BatchRetrieveResult> {
+    return retrieveBatch(this.host, params)
   }
 
   /**

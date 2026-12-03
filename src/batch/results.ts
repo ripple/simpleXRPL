@@ -49,7 +49,7 @@ export interface ResolveBatchStepsOptions {
  * @returns The `searched_all` verdict for a not-found error (`undefined` when
  * the server gave none), or `'other'` for any other failure.
  */
-function notFoundVerdict(error: unknown): boolean | undefined | 'other' {
+export function notFoundVerdict(error: unknown): boolean | undefined | 'other' {
   if (typeof error !== 'object' || error === null) {
     return 'other'
   }
@@ -63,6 +63,29 @@ function notFoundVerdict(error: unknown): boolean | undefined | 'other' {
   }
   const searchedAll: unknown = Reflect.get(data, 'searched_all')
   return typeof searchedAll === 'boolean' ? searchedAll : undefined
+}
+
+/**
+ * Whether an inner transaction's metadata names a different Batch as the one
+ * that applied it. The ledger records the applying Batch as `ParentBatchID`,
+ * so an inner transaction that two Batches carry is credited to the right one.
+ *
+ * @param response - The inner transaction's `tx` response.
+ * @param txHash - The hash of the outer Batch being read, if known.
+ * @returns `true` only when the metadata names another Batch.
+ */
+function appliedByAnotherBatch(
+  response: TxResponse,
+  txHash: string | undefined,
+): boolean {
+  const { meta } = response.result
+  if (txHash === undefined || meta === undefined || typeof meta === 'string') {
+    return false
+  }
+  const parent: unknown = Reflect.get(meta, 'ParentBatchID')
+  return (
+    typeof parent === 'string' && parent.toUpperCase() !== txHash.toUpperCase()
+  )
 }
 
 /** Thrown inside the lookup while the ledger has not given a definite answer. */
@@ -101,7 +124,7 @@ async function askOnce(
   }
   const result = engineResultOf(response)
   if (response.result.validated && result !== undefined) {
-    return result
+    return appliedByAnotherBatch(response, options.txHash) ? undefined : result
   }
   throw new LookupInconclusive('not validated yet')
 }
@@ -160,7 +183,7 @@ export interface LandedBatch {
  * @param value - The value to check.
  * @returns `true` for a non-null object.
  */
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
@@ -173,7 +196,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * @returns The Batch and its ledger index, or `undefined` if the response is
  * not a validated Batch.
  */
-function landedBatchOf(result: unknown): LandedBatch | undefined {
+export function landedBatchOf(result: unknown): LandedBatch | undefined {
   if (!isRecord(result) || result.validated !== true) {
     return undefined
   }

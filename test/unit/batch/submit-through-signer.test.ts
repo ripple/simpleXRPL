@@ -144,7 +144,10 @@ function landedLedger(
         throw txnNotFound(true)
       }
       return {
-        result: { validated: true, meta: { TransactionResult: result } },
+        result: {
+          validated: true,
+          meta: { TransactionResult: result, ParentBatchID: OUTER_HASH },
+        },
       } as unknown as T
     },
   }

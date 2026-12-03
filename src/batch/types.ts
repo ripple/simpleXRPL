@@ -184,3 +184,130 @@ export interface BatchOutcome {
   /** One entry per inner transaction, in the order they were given. */
   readonly steps: readonly BatchStep[]
 }
+
+/** Parameters for `batch.retrieve`. */
+export interface BatchRetrieveParams {
+  /** The hash of the outer Batch transaction. */
+  readonly hash: string
+}
+
+/** The outer transaction of a Batch read from the ledger. */
+export interface BatchOuter {
+  /** The outer Batch transaction's hash. */
+  readonly hash: string
+
+  /** The account that submitted the Batch and paid its fee. */
+  readonly account: string
+
+  /** The mode the Batch ran in. */
+  readonly mode: BatchMode
+
+  /**
+   * The outer transaction's own result code. It is `tesSUCCESS` even when
+   * inner transactions failed, so read the outcome from `status` and `inner`.
+   */
+  readonly result: string
+
+  /** The validated ledger the Batch is in. */
+  readonly ledgerIndex: number
+}
+
+/** A Batch as the ledger recorded it. */
+export interface BatchData {
+  /** The outer Batch transaction. */
+  readonly outer: BatchOuter
+
+  /** How the Batch ended, judged from its inner transactions and its mode. */
+  readonly status: BatchStatus
+
+  /**
+   * One entry per inner transaction, in the order the Batch carries them. An
+   * inner transaction the mode left out is listed with the result
+   * {@link BATCH_NOT_APPLIED}.
+   */
+  readonly inner: readonly BatchStep[]
+}
+
+/** Result of `batch.retrieve`. */
+export interface BatchRetrieveResult {
+  /** The queried hash. */
+  readonly batchID: string
+
+  /**
+   * The Batch, or `undefined` if the server has no validated transaction with
+   * that hash. A server that keeps only part of the ledger history answers the
+   * same way for a Batch older than what it holds.
+   */
+  readonly data: BatchData | undefined
+}
+
+/** Parameters for `account.listBatches`. */
+export interface BatchListParams {
+  /**
+   * The account whose Batches to list.
+   *
+   * @defaultValue The primary signer's account.
+   */
+  readonly account?: string
+
+  /**
+   * The most Batches to return.
+   *
+   * @defaultValue 20
+   */
+  readonly limit?: number
+
+  /**
+   * Optional: the `cursor` of an earlier result for the same account, to read
+   * the Batches that come after the ones it returned. Omit it to start from
+   * the account's newest transaction. A cursor from another account, or one
+   * that points at a ledger the server no longer holds, is refused.
+   */
+  readonly cursor?: string
+}
+
+/** One Batch in `account.listBatches`. */
+export interface BatchSummary {
+  /** The outer Batch transaction's hash; pass it to `batch.retrieve`. */
+  readonly hash: string
+
+  /** The mode the Batch ran in. */
+  readonly mode: BatchMode
+
+  /**
+   * The outer transaction's own result code. It does not say whether the inner
+   * transactions succeeded: `batch.retrieve` does.
+   */
+  readonly result: string
+
+  /** The validated ledger the Batch is in. */
+  readonly ledgerIndex: number
+
+  /** How many inner transactions the Batch carries. */
+  readonly innerCount: number
+}
+
+/** Result of `account.listBatches`: `batches[i]` corresponds to `data[i]`. */
+export interface BatchListResult {
+  /** The hash of each Batch, newest first. */
+  readonly batches: readonly string[]
+
+  /** The Batches, newest first. */
+  readonly data: readonly BatchSummary[]
+
+  /**
+   * Whether the search stopped at `limit` with older history left to read, so
+   * the account may have older Batches than these. `false` means the list
+   * reaches back to the oldest transaction the server holds for the account.
+   * That is the start of the account's history on a full-history server; a
+   * server that keeps only part of the ledger history may be missing older
+   * Batches.
+   */
+  readonly hasMore: boolean
+
+  /**
+   * Where the search stopped, present whenever `hasMore` is `true`. Pass it
+   * as `cursor` to read the Batches that come next; treat it as opaque.
+   */
+  readonly cursor?: string
+}

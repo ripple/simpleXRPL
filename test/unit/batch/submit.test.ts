@@ -243,6 +243,43 @@ describe('batch.submit — outcome', () => {
     expect(error.message).toMatch(/without recording which one or why/u)
   })
 
+  it('does not count an inner transaction that another Batch applied', async () => {
+    // Both are on the ledger, but the ledger credits the first to another Batch.
+    const { client } = await batchClient({
+      innerParents: ['C'.repeat(64), undefined],
+    })
+
+    const result = await client.batch.submit('independent', (op) => [
+      op.xrp.transfer({ to: bob, amount: '1' }),
+      op.xrp.transfer({ to: bob, amount: '2' }),
+    ])
+
+    expect(result.intent.status).toBe('partial')
+    expect(
+      result.intent.steps.map((step) => [step.result, step.applied]),
+    ).toEqual([
+      [BATCH_NOT_APPLIED, false],
+      ['tesSUCCESS', true],
+    ])
+  })
+
+  it('recognises its own Batch as the parent whatever the letter case', async () => {
+    const { client } = await batchClient({
+      innerParents: [OUTER_HASH.toLowerCase(), OUTER_HASH],
+    })
+
+    const result = await client.batch.submit('allOrNothing', (op) => [
+      op.xrp.transfer({ to: bob, amount: '1' }),
+      op.xrp.transfer({ to: bob, amount: '2' }),
+    ])
+
+    expect(result.intent.status).toBe('success')
+    expect(result.intent.steps.map((step) => step.applied)).toEqual([
+      true,
+      true,
+    ])
+  })
+
   it('throws BatchFailedError when every inner transaction fails in another mode', async () => {
     const { client } = await batchClient({
       innerResults: ['tecUNFUNDED_PAYMENT', 'tecNO_DST'],

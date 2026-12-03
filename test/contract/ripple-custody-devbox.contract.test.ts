@@ -1,5 +1,9 @@
 import { RippleCustody, SimpleXRPL } from '../../src/index.js'
-import type { SimpleXRPLClient } from '../../src/index.js'
+import type {
+  BatchOutcome,
+  SimpleXRPLClient,
+  SubmissionResult,
+} from '../../src/index.js'
 
 import { contractSuite } from './helpers/contract-gate.js'
 
@@ -57,6 +61,34 @@ const describeDevbox = contractSuite(
 describeDevbox('Ripple Custody Batch (contract)', () => {
   let client: SimpleXRPLClient
 
+  /** The hash of every Batch the primary submits here, oldest first. */
+  const submitted: string[] = []
+
+  /**
+   * Read a Batch Custody just submitted back from the ledger by hash, and check
+   * the read agrees with what the submission reported.
+   *
+   * @param result - What `client.batch.submit` returned.
+   */
+  async function expectReadBack(
+    result: SubmissionResult<BatchOutcome>,
+  ): Promise<void> {
+    const hash = result.txHash as string
+    submitted.push(hash)
+    const read = await client.batch.retrieve({ hash })
+
+    expect(read.batchID).toBe(hash)
+    expect(read.data?.outer).toEqual({
+      hash,
+      account: PRIMARY,
+      mode: 'allOrNothing',
+      result: 'tesSUCCESS',
+      ledgerIndex: expect.any(Number),
+    })
+    expect(read.data?.status).toBe(result.intent.status)
+    expect(read.data?.inner).toEqual(result.intent.steps)
+  }
+
   beforeAll(async () => {
     const custody = await RippleCustody.fromEnv({
       primary: PRIMARY,
@@ -92,6 +124,7 @@ describeDevbox('Ripple Custody Batch (contract)', () => {
           applied: true,
         })
       }
+      await expectReadBack(result)
     },
     LIVE_TIMEOUT_MS,
   )
@@ -112,6 +145,43 @@ describeDevbox('Ripple Custody Batch (contract)', () => {
         [PRIMARY, 'tesSUCCESS'],
         [RECIPIENT, 'tesSUCCESS'],
       ])
+      await expectReadBack(result)
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'lists the Batches the primary submitted, newest first',
+    async () => {
+      expect(submitted.length).toBeGreaterThan(0)
+      const newestFirst = Array.from(submitted).reverse()
+
+      // No account named: the list is the primary's. The account has older
+      // Batches too, so only as many as this run submitted are asked for.
+      const listed = await client.account.listBatches({
+        limit: submitted.length,
+      })
+      expect(listed.batches).toEqual(newestFirst)
+      for (const batch of listed.data) {
+        expect(batch).toEqual({
+          hash: expect.stringMatching(/^[0-9A-F]{64}$/u),
+          mode: 'allOrNothing',
+          result: 'tesSUCCESS',
+          ledgerIndex: expect.any(Number),
+          innerCount: 2,
+        })
+      }
+
+      // One Batch per call, following the cursor, gives the same list.
+      const walked: string[] = []
+      let cursor: string | undefined
+      for (const _hash of submitted) {
+        // eslint-disable-next-line no-await-in-loop -- each call needs the previous cursor
+        const page = await client.account.listBatches({ limit: 1, cursor })
+        walked.push(...page.batches)
+        ;({ cursor } = page)
+      }
+      expect(walked).toEqual(newestFirst)
     },
     LIVE_TIMEOUT_MS,
   )

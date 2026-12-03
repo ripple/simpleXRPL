@@ -78,4 +78,29 @@ for (const step of sweep.intent.steps) {
   console.log(step.transactionType, step.result, step.applied)
 }
 
+// --- Reading a Batch back ----------------------------------------------------
+// Any Batch can be read from the ledger by its outer hash; no signer is needed.
+// Operations the mode left out are not on the ledger, and are still listed.
+if (sweep.txHash !== undefined) {
+  const { data } = await client.batch.retrieve({ hash: sweep.txHash })
+  console.log('read back:', data?.outer.mode, data?.status)
+  for (const step of data?.inner ?? []) {
+    console.log(' ', step.transactionType, step.result, step.applied)
+  }
+}
+
+// The Batches an account submitted (default: the primary account), newest
+// first. A result carries a `cursor` whenever older history remains; pass it
+// back to read on from where the call stopped.
+let page = await client.account.listBatches({ limit: 5 })
+for (;;) {
+  for (const batch of page.data) {
+    console.log(batch.hash, batch.mode, batch.innerCount, 'operations')
+  }
+  if (page.cursor === undefined) {
+    break
+  }
+  page = await client.account.listBatches({ limit: 5, cursor: page.cursor })
+}
+
 await client.disconnect()
