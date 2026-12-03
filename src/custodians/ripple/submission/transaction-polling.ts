@@ -183,6 +183,117 @@ export interface PollTransactionOptions {
   readonly intentId: string
   /** How long to poll before giving up. */
   readonly timeoutMs: number
+  /**
+   * Asks the ledger whether a transaction hash is validated. When given, an
+   * order whose only attempt Custody marked `Replaced` is checked against the
+   * ledger before being waited on any longer: Custody has been seen to mark a
+   * transaction that did land as replaced, and the ledger is the authority on
+   * what landed.
+   */
+  readonly isValidatedOnLedger?: (txHash: string) => Promise<boolean>
+  /**
+   * Set for a transaction whose own result does not say whether it achieved
+   * its purpose: a Batch, which succeeds on the ledger even when inner
+   * transactions fail. A confirmed transaction is then returned whatever
+   * `failure` Custody recorded on it, and the caller reads the outcome from
+   * the ledger. Without this, a partly failed Batch would be reported as never
+   * confirming, inviting a retry of what already landed.
+   */
+  readonly outcomeReadFromLedger?: boolean
+}
+
+/**
+ * Find an attempt Custody marked `Replaced` that the ledger nonetheless
+ * validated.
+ *
+ * @param items - The order's transactions, none of which survives as current.
+ * @param isValidated - Asks the ledger whether a hash is validated.
+ * @returns The attempt that landed, or `undefined`.
+ */
+async function landedThoughReplaced(
+  items: readonly ApiTransaction[],
+  isValidated: (txHash: string) => Promise<boolean>,
+): Promise<ApiTransaction | undefined> {
+  for (const item of items) {
+    const hash = item.ledgerTransactionData?.ledgerTransactionId
+    // eslint-disable-next-line no-await-in-loop -- one lookup at a time; an order has one or two attempts
+    if (hash !== undefined && hash !== '' && (await isValidated(hash))) {
+      return item
+    }
+  }
+  return undefined
+}
+
+/** What the order's current attempt amounts to. */
+interface Verdict {
+  /** Set once the attempt is confirmed on the ledger. */
+  readonly result?: OnChainResult
+  /** Set when the attempt will never confirm: why. */
+  readonly dead?: string
+}
+
+/**
+ * Decide what the order's current attempt means.
+ *
+ * @param tx - The current attempt.
+ * @param options - The poll options.
+ * @returns The on-chain result, the reason it is dead, or neither while in
+ * flight.
+ */
+function settle(tx: ApiTransaction, options: PollTransactionOptions): Verdict {
+  const confirmed = tx.ledgerTransactionData?.ledgerStatus === 'Confirmed'
+  // Check for a dead outcome *before* honoring `Confirmed`: Custody can mark a
+  // transaction `Confirmed` (it reached the ledger) while also recording a
+  // `failure` on it. A recorded failure wins, unless the caller reads the
+  // outcome from the ledger itself.
+  const readFromLedger = confirmed && (options.outcomeReadFromLedger ?? false)
+  const dead = readFromLedger ? undefined : deadReason(tx)
+  if (dead !== undefined) {
+    return { dead }
+  }
+  return confirmed ? { result: toOnChainResult(tx) } : {}
+}
+
+/**
+ * Read the order's attempts once and say where it stands.
+ *
+ * Attempts other than the current one are those Custody marked `Replaced`.
+ * When there is no current attempt, or the current one is dead, they are
+ * checked against the ledger first: one of them having landed is the order's
+ * real outcome, whatever Custody recorded afterwards.
+ *
+ * @param items - The order's transactions.
+ * @param options - The poll options.
+ * @returns The on-chain result, or `undefined` while still in flight.
+ * @throws {@link IntentValidationError} if the order will never confirm.
+ */
+async function evaluate(
+  items: readonly ApiTransaction[],
+  options: PollTransactionOptions,
+): Promise<OnChainResult | undefined> {
+  const tx = currentTransaction(items)
+  const verdict = tx === undefined ? {} : settle(tx, options)
+  if (verdict.result !== undefined) {
+    return verdict.result
+  }
+  const check = options.isValidatedOnLedger
+  if (check !== undefined && (tx === undefined || verdict.dead !== undefined)) {
+    const landed = await landedThoughReplaced(
+      items.filter((item) => item !== tx),
+      check,
+    )
+    if (landed !== undefined) {
+      return toOnChainResult(landed)
+    }
+  }
+  if (verdict.dead !== undefined) {
+    throw new IntentValidationError(
+      `Custody transaction for intent ${options.intentId} will not confirm ` +
+        `on-chain (${verdict.dead}) — it is terminal. Retry only with a fresh ` +
+        `idempotency key.`,
+    )
+  }
+  return undefined
 }
 
 /**
@@ -226,22 +337,10 @@ export async function pollTransactionOnChain(
   for (let attempt = 0; ; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
     const items = await listOrderTransactions(client, domainId, intentId)
-    const tx = currentTransaction(items)
-    if (tx !== undefined) {
-      // Check for a dead outcome *before* honoring `Confirmed`: Custody can mark
-      // a transaction `Confirmed` (it reached the ledger) while also recording a
-      // `failure` on it. A recorded failure wins.
-      const dead = deadReason(tx)
-      if (dead !== undefined) {
-        throw new IntentValidationError(
-          `Custody transaction for intent ${intentId} will not confirm ` +
-            `on-chain (${dead}) — it is terminal. Retry only with a fresh ` +
-            `idempotency key.`,
-        )
-      }
-      if (tx.ledgerTransactionData?.ledgerStatus === 'Confirmed') {
-        return toOnChainResult(tx)
-      }
+    // eslint-disable-next-line no-await-in-loop -- Sequential polling is inherent to waiting for ledger confirmation.
+    const settled = await evaluate(items, options)
+    if (settled !== undefined) {
+      return settled
     }
 
     const remaining = deadline - Date.now()

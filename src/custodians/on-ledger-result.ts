@@ -38,6 +38,29 @@ export function engineResultOf(response: TxResponse): string | undefined {
     : undefined
 }
 
+/**
+ * Ask the ledger whether a transaction is in a validated ledger.
+ *
+ * @param ledger - The ledger connection.
+ * @param txHash - The transaction hash.
+ * @returns `true` only when the ledger returns the transaction as validated; a
+ * failed or unanswered lookup is `false`.
+ */
+export async function isValidatedOnLedger(
+  ledger: LedgerPort,
+  txHash: string,
+): Promise<boolean> {
+  try {
+    const response = await ledger.request<TxResponse>({
+      command: 'tx',
+      transaction: txHash,
+    })
+    return response.result.validated ?? false
+  } catch {
+    return false
+  }
+}
+
 /** Inputs for {@link assertOnLedgerSuccess}. */
 export interface AssertOnLedgerSuccessOptions {
   /** The shared ledger connection to read the transaction back from. */

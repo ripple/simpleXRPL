@@ -1,8 +1,10 @@
-import type { Transaction } from 'xrpl'
+import type { BatchSigner, Transaction } from 'xrpl'
 
 import type {
   Account,
   AccountRef,
+  BatchSignRequest,
+  BatchSubmitRequest,
   Custodian,
   CustodianKind,
   IntentObserver,
@@ -21,7 +23,12 @@ import {
   SimpleXRPLError,
   XrpldSubmitError,
 } from '../../errors.js'
-import { assertOnLedgerSuccess, engineResultOf } from '../on-ledger-result.js'
+import type { LedgerPort } from '../../ports/index.js'
+import {
+  assertOnLedgerSuccess,
+  engineResultOf,
+  isValidatedOnLedger,
+} from '../on-ledger-result.js'
 
 import { CustodyApi } from './api.js'
 import {
@@ -42,6 +49,9 @@ import type {
 } from './intent-types.js'
 import { buildProposeIntentBody } from './mapping/envelope.js'
 import { NATIVE_XRPL_TRANSACTORS } from './mapping/xrpl-operations.js'
+import { cosignBatchWithManifest } from './submission/batch-cosign.js'
+import { assertBatchCanStillLand } from './submission/batch-expiry.js'
+import { proposeBatchIntent } from './submission/batch-flow.js'
 import { maybeDryRun } from './submission/dry-run.js'
 import { createCustodyIntentHandle } from './submission/intent-handle.js'
 import { pollIntentUntilExecuted } from './submission/intent-polling.js'
@@ -280,6 +290,91 @@ export class RippleCustody implements Custodian, IntentObserver {
   }
 
   /**
+   * Submit a Batch as one governed `v0_CreateTransactionOrder` intent and block
+   * until the outer transaction is validated. Custody builds the Batch
+   * transaction itself; every inner transaction must be one of the native
+   * transactors ({@link NATIVE_XRPL_TRANSACTORS}).
+   *
+   * A Batch whose inner transactions all belong to the submitting account
+   * leaves every sequence number to Custody. When other accounts have inner
+   * transactions, the sequence numbers are fixed first and each of those
+   * accounts co-signs, after the bytes Custody presents for signing have been
+   * checked against the Batch as described.
+   *
+   * Behaviour observed on pre-release Custody builds (December 2026), which
+   * may change before a release:
+   * - A Batch that leaves an inner transaction unapplied (the normal result of
+   *   `onlyOne` and `untilFailure`, and of a failed `allOrNothing`) lands, but
+   *   Custody then counts sequence numbers the ledger never used. The
+   *   account's later Custody transactions fail to broadcast until Custody's
+   *   count and the ledger agree again.
+   * - A Batch co-signed by an account outside Custody that uses an ed25519
+   *   key is accepted but never broadcast, and holds the submitter's sequence
+   *   numbers the same way. Use secp256k1 keys for such co-signers.
+   *
+   * @param request - The Batch, its co-signers and the submission context.
+   * @returns The outer transaction's result.
+   * @throws {@link BatchCosignError} if a co-signer does not sign; the Batch
+   * is then not proposed.
+   * @throws {@link UnsupportedInVersionError} if the instance has no Batch
+   * operation (no official release has one yet).
+   * @throws {@link SignerCapabilityError} if an inner transaction has no
+   * Custody Batch operation.
+   * @throws {@link BatchSigningMismatchError} if Custody asks a co-signer to
+   * sign something other than this Batch.
+   */
+  public async submitBatch(
+    request: BatchSubmitRequest,
+  ): Promise<SubmissionResult> {
+    const { context } = request
+    const intentId = await proposeBatchIntent({
+      state: this.state,
+      request,
+      accountId: this.requireAccountId(context.account),
+    })
+    const { executed, onChain } = await this.awaitOnLedger(
+      intentId,
+      context,
+      true,
+    ).catch(async (error: unknown) => {
+      if (error instanceof IntentPendingError) {
+        // Tell a Batch that is merely slow from one that can never land.
+        await assertBatchCanStillLand({
+          state: this.state,
+          intentId,
+          account: context.account.address,
+          ledger: context.ledger,
+        })
+      }
+      throw error
+    })
+    return {
+      source: 'custody',
+      response: executed,
+      intent: undefined,
+      intentId,
+      txHash: onChain.txHash,
+    }
+  }
+
+  /**
+   * Co-sign a Batch another account submits, for one of this custodian's
+   * accounts. Needs `allowRawSigning`: Custody signs the co-signing payload as
+   * an opaque manifest its policies cannot inspect.
+   *
+   * @param request - The autofilled Batch and the account to sign for.
+   * @returns The co-signature.
+   * @throws {@link SignerCapabilityError} if raw signing is disabled.
+   */
+  public async signBatch(request: BatchSignRequest): Promise<BatchSigner> {
+    return cosignBatchWithManifest({
+      state: this.state,
+      request,
+      accountId: this.requireAccountId(request.account),
+    })
+  }
+
+  /**
    * Poll the Custody transaction layer until the XRPL transaction linked to
    * `intentId` is confirmed on-chain, then return its outcome — or `undefined`
    * if it isn't confirmed within `timeoutMs`.
@@ -287,17 +382,25 @@ export class RippleCustody implements Custodian, IntentObserver {
    * @param intentId - The intent/order ID to look up.
    * @param timeoutMs - How long to poll (defaults to the custodian's configured
    *   intent timeout).
+   * @param ledger - When given, a transaction Custody marks as replaced is
+   *   checked against the ledger before it is counted out.
    * @returns The on-chain result once confirmed, or `undefined` on timeout.
    */
   public async pollTransactionOnChain(
     intentId: string,
     timeoutMs?: number,
+    ledger?: LedgerPort,
   ): Promise<OnChainResult | undefined> {
     return pollTxOnChain({
       client: this.state.client,
       domainId: this.state.domainId,
       intentId,
       timeoutMs: timeoutMs ?? this.state.defaultTimeoutMs,
+      isValidatedOnLedger:
+        ledger === undefined
+          ? undefined
+          : async (txHash): Promise<boolean> =>
+              isValidatedOnLedger(ledger, txHash),
     })
   }
 
@@ -402,34 +505,8 @@ export class RippleCustody implements Custodian, IntentObserver {
     tx: Transaction,
     ctx: SubmissionContext,
   ): Promise<SubmissionResult> {
-    const timeoutMs = ctx.timeoutMs ?? this.state.defaultTimeoutMs
     const intentId = await this.postNativeIntent(tx, ctx)
-    const pollArgs = {
-      client: this.state.client,
-      domainId: this.state.domainId,
-      intentId,
-      timeoutMs,
-    }
-    // The intent reaching `Executed` only means Custody submitted the XRPL
-    // transaction — a separate, on-chain layer decides whether it actually
-    // applied. Stopping here reported a `tec` (on-ledger, fee burned, intent
-    // *not* achieved) as success, so drive on to the on-chain outcome.
-    const executed = await pollIntentUntilExecuted(pollArgs)
-    const onChain = await pollTxOnChain(pollArgs)
-    // `undefined` is the indeterminate outcome: the transaction never reached a
-    // terminal ledger state within the budget. It may yet confirm, so surface it
-    // as pending rather than success — a retry must re-drive the same intent.
-    if (onChain === undefined) {
-      throw new IntentPendingError(intentId, 'ripple-custody', 'Executed')
-    }
-    // Custody exposes no raw engine result, so confirm `tesSUCCESS` straight off
-    // the ledger by hash. A `tec` on-ledger transaction throws here.
-    await assertOnLedgerSuccess({
-      ledger: ctx.ledger,
-      txHash: onChain.txHash,
-      custodian: 'ripple-custody',
-      intentId,
-    })
+    const { executed, onChain } = await this.awaitOnLedger(intentId, ctx)
     return {
       source: 'custody',
       response: executed,
@@ -444,6 +521,59 @@ export class RippleCustody implements Custodian, IntentObserver {
         transactionId: onChain.transactionId,
       }),
     }
+  }
+
+  /**
+   * Drive an accepted transaction-order intent to a successful on-ledger
+   * transaction: wait for the intent to execute, for Custody to report the
+   * transaction on-chain, and for the ledger to confirm `tesSUCCESS`.
+   *
+   * @param intentId - The intent Custody accepted.
+   * @param ctx - The submission context.
+   * @param isBatch - Whether the order is a Batch, whose outcome is read from
+   * its inner transactions on the ledger and not from Custody's failure tag.
+   * @returns The executed intent and the on-chain outcome.
+   * @throws {@link IntentPendingError} if the transaction is not confirmed in
+   * time.
+   * @throws {@link XrpldSubmitError} if it landed with a non-success result.
+   */
+  private async awaitOnLedger(
+    intentId: string,
+    ctx: SubmissionContext,
+    isBatch = false,
+  ): Promise<{ executed: unknown; onChain: OnChainResult }> {
+    const pollArgs = {
+      client: this.state.client,
+      domainId: this.state.domainId,
+      intentId,
+      timeoutMs: ctx.timeoutMs ?? this.state.defaultTimeoutMs,
+    }
+    // The intent reaching `Executed` only means Custody submitted the XRPL
+    // transaction — a separate, on-chain layer decides whether it actually
+    // applied. Stopping here reported a `tec` (on-ledger, fee burned, intent
+    // *not* achieved) as success, so drive on to the on-chain outcome.
+    const executed = await pollIntentUntilExecuted(pollArgs)
+    const onChain = await pollTxOnChain({
+      ...pollArgs,
+      isValidatedOnLedger: async (txHash) =>
+        isValidatedOnLedger(ctx.ledger, txHash),
+      outcomeReadFromLedger: isBatch,
+    })
+    // `undefined` is the indeterminate outcome: the transaction never reached a
+    // terminal ledger state within the budget. It may yet confirm, so surface it
+    // as pending rather than success — a retry must re-drive the same intent.
+    if (onChain === undefined) {
+      throw new IntentPendingError(intentId, 'ripple-custody', 'Executed')
+    }
+    // Custody exposes no raw engine result, so confirm `tesSUCCESS` straight off
+    // the ledger by hash. A `tec` on-ledger transaction throws here.
+    await assertOnLedgerSuccess({
+      ledger: ctx.ledger,
+      txHash: onChain.txHash,
+      custodian: 'ripple-custody',
+      intentId,
+    })
+    return { executed, onChain }
   }
 
   /**

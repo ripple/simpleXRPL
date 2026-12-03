@@ -417,6 +417,86 @@ describe('RippleCustody.sign', () => {
     expect(body.request.payload.type).toBe('v0_SignManifest')
   })
 
+  it.each([
+    ['is not recorded yet', (): HttpResponse => status(404, {})],
+    [
+      'has no signature yet',
+      (): HttpResponse => {
+        const body = apiManifestBody('intent-1', '')
+        return ok({ ...body, data: { ...(body.data as object), value: null } })
+      },
+    ],
+  ])('waits for the vault when the manifest %s', async (_case, notReady) => {
+    let reads = 0
+    const { custody } = await makeCustody(
+      {
+        manifestGet() {
+          reads += 1
+          return reads === 1
+            ? notReady()
+            : ok(
+                apiManifestBody(
+                  'intent-1',
+                  Buffer.from('sig').toString('base64'),
+                ),
+              )
+        },
+      },
+      { allowRawSigning: true },
+    )
+
+    const envelope = await custody.sign(OFFER_CANCEL_TX, makeContext(custody))
+
+    expect(reads).toBe(2)
+    expect(envelope.txBlob).toBeTruthy()
+  })
+
+  it('reports the manifest as pending when the signature does not arrive in time', async () => {
+    const { custody } = await makeCustody(
+      { manifestGet: () => status(404, {}) },
+      { allowRawSigning: true },
+    )
+
+    await expect(
+      custody.sign(OFFER_CANCEL_TX, makeContext(custody, { timeoutMs: 1 })),
+    ).rejects.toThrow(IntentPendingError)
+  })
+
+  it('spends one time budget across the intent wait and the signature wait', async () => {
+    jest.useFakeTimers()
+    try {
+      let intentReads = 0
+      const { custody } = await makeCustody(
+        {
+          // Executed on the third read, three seconds in.
+          intentGet() {
+            intentReads += 1
+            return ok(
+              intentBody('intent-1', intentReads < 3 ? 'Open' : 'Executed'),
+            )
+          },
+          manifestGet: () => status(404, {}),
+        },
+        { allowRawSigning: true },
+      )
+
+      let error: unknown
+      const settled = custody
+        .sign(OFFER_CANCEL_TX, makeContext(custody, { timeoutMs: 4000 }))
+        .catch((caught: unknown) => {
+          error = caught
+        })
+      // The whole budget and no more: a signature wait with a budget of its
+      // own would still be running.
+      await jest.advanceTimersByTimeAsync(4000)
+      await settled
+
+      expect(error).toBeInstanceOf(IntentPendingError)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('runs a dry-run before the real intent, and skips submission on failure', async () => {
     const { custody, http } = await makeCustody(
       {
