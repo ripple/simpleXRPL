@@ -40,7 +40,7 @@ export function buildIssuance(
   if (params.transferFee !== undefined) {
     tx.TransferFee = percentToTransferFee(params.transferFee)
   }
-  const flags = issueFlags(params.flags)
+  const flags = issueFlags(params.flags, params.allowConfidentialBalance)
   if (flags !== undefined) {
     tx.Flags = flags
   }
@@ -87,9 +87,14 @@ export const DEFAULT_ISSUE_FLAGS: Required<TokenIssueFlags> = {
  * SDK defaults for any flag the caller did not specify.
  *
  * @param flags - The caller's capability-flag overrides, if any.
+ * @param allowConfidentialBalance - Whether holders may keep confidential
+ *   balances of the token (default `false`).
  * @returns The combined flag number, or `undefined` when none are enabled.
  */
-export function issueFlags(flags?: TokenIssueFlags): number | undefined {
+export function issueFlags(
+  flags?: TokenIssueFlags,
+  allowConfidentialBalance?: boolean,
+): number | undefined {
   const merged = { ...DEFAULT_ISSUE_FLAGS, ...flags }
   return combineFlags([
     [merged.canLock, MPTokenIssuanceCreateFlags.tfMPTCanLock],
@@ -98,6 +103,10 @@ export function issueFlags(flags?: TokenIssueFlags): number | undefined {
     [merged.canTrade, MPTokenIssuanceCreateFlags.tfMPTCanTrade],
     [merged.canTransfer, MPTokenIssuanceCreateFlags.tfMPTCanTransfer],
     [merged.canClawback, MPTokenIssuanceCreateFlags.tfMPTCanClawback],
+    [
+      allowConfidentialBalance,
+      MPTokenIssuanceCreateFlags.tfMPTCanHoldConfidentialBalance,
+    ],
   ])
 }
 

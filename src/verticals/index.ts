@@ -58,6 +58,24 @@ export type {
   TokenTransferParams,
   TokenWriteOptions,
 } from './token.types.js'
+export type {
+  ConfidentialBalanceCiphertexts,
+  ConfidentialBalanceViewer,
+  TokenConfidentialBalanceData,
+  TokenConfidentialBalanceParams,
+  TokenConfidentialBalanceResult,
+  TokenConfidentialClawbackIntent,
+  TokenConfidentialClawbackParams,
+  TokenConfidentialTransferIntent,
+  TokenConfidentialTransferParams,
+  TokenConvertToConfidentialIntent,
+  TokenConvertToConfidentialParams,
+  TokenConvertToPublicIntent,
+  TokenConvertToPublicParams,
+  TokenEnableConfidentialIntent,
+  TokenEnableConfidentialParams,
+  TokenMergeInboxParams,
+} from './token.confidential.types.js'
 export { Credential } from './credential.js'
 export type {
   CredentialAcceptParams,
@@ -98,6 +116,9 @@ export type {
   AccountRetrieveResult,
   AccountSetParams,
   AccountWriteOptions,
+  BindConfidentialKeyParams,
+  BoundConfidentialKey,
+  CreateConfidentialKeyParams,
   DepositPreauthParams,
   SetRegularKeyParams,
 } from './account.types.js'

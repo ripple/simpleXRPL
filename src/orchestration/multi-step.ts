@@ -79,3 +79,32 @@ export async function runMultiStep(
   }
   return committed
 }
+
+/**
+ * Run the next step of a multi-step operation whose steps cannot be listed
+ * up front, because a later one is built from what an earlier one left on the
+ * ledger. A failure is reported the way {@link runMultiStep} reports one, with
+ * the steps already committed.
+ *
+ * @param committed - The results of the steps that already landed.
+ * @param run - The next step.
+ * @returns The step's result.
+ * @throws {@link MultiStepFailureError} if the step fails after others
+ * committed. With nothing committed, the step's own error is thrown as is.
+ */
+export async function continueMultiStep<T>(
+  committed: readonly SubmissionResult[],
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    if (committed.length === 0) {
+      throw error
+    }
+    throw new MultiStepFailureError(committed, {
+      step: committed.length,
+      error: toSimpleXRPLError(error),
+    })
+  }
+}

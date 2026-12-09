@@ -10,6 +10,7 @@ import type {
   MPTokenIssuanceSet,
 } from 'xrpl'
 
+import { SignerCapabilityError } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
 import { toDestination } from './destination.js'
@@ -117,14 +118,35 @@ export function mapMPTokenIssuanceDestroy(
 }
 
 /**
+ * The `MPTokenIssuanceSet` fields that set a token up for confidential
+ * balances. Custody's operation has nowhere to put them.
+ */
+const CONFIDENTIAL_SET_FIELDS = [
+  'IssuerEncryptionKey',
+  'AuditorEncryptionKey',
+] as const
+
+/**
  * Map an xrpl `MPTokenIssuanceSet` to Custody's native operation.
  *
  * @param tx - The `MPTokenIssuanceSet` transaction.
  * @returns The Custody `MPTokenIssuanceSet` operation.
+ * @throws {@link SignerCapabilityError} if the transaction registers
+ *   confidential encryption keys, which the operation cannot carry and
+ *   would otherwise be left out of what Custody builds and signs.
  */
 export function mapMPTokenIssuanceSet(
   tx: MPTokenIssuanceSet,
 ): components['schemas']['Core_XrplOperation_MPTokenIssuanceSet'] {
+  for (const field of CONFIDENTIAL_SET_FIELDS) {
+    if (tx[field] !== undefined) {
+      throw new SignerCapabilityError(
+        `Ripple Custody cannot carry MPTokenIssuanceSet.${field}: it has no ` +
+          "operation for a token's confidential settings. Submit it from an " +
+          'account held by a local or external (KMS/HSM) signer.',
+      )
+    }
+  }
   const flags = collectFlags(tx.Flags, [
     [MPTokenIssuanceSetFlags.tfMPTLock, 'tfMPTLock'],
     [MPTokenIssuanceSetFlags.tfMPTUnlock, 'tfMPTUnlock'],

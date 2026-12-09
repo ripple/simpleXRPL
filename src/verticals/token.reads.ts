@@ -7,6 +7,7 @@ import { ledgerEntryNode, readAccountAddress } from '../reads/read-helpers.js'
 import type {
   TokenFlags,
   TokenData,
+  TokenListEntry,
   TokenListParams,
   TokenListResult,
   TokenRetrieveParams,
@@ -20,6 +21,7 @@ const LSF_CAN_ESCROW = 0x0008
 const LSF_CAN_TRADE = 0x0010
 const LSF_CAN_TRANSFER = 0x0020
 const LSF_CAN_CLAWBACK = 0x0040
+const LSF_CAN_HOLD_CONFIDENTIAL_BALANCE = 0x0080
 /** TransferFee is stored in units of 1/1000 of a percent. */
 const FEE_UNITS_PER_PERCENT = 1000
 
@@ -32,6 +34,10 @@ interface TokenNode {
   readonly OutstandingAmount: string
   readonly TransferFee?: number
   readonly MPTokenMetadata?: string
+  readonly IssuerEncryptionKey?: string
+  readonly AuditorEncryptionKey?: string
+  /** Omitted by the ledger when zero. */
+  readonly ConfidentialOutstandingAmount?: string
   /** Present on `account_objects` results; identifies the issuance. */
   readonly mpt_issuance_id?: string
   readonly index?: string
@@ -41,6 +47,12 @@ interface TokenNode {
 interface HeldTokenNode {
   readonly MPTokenIssuanceID: string
   readonly MPTAmount?: string
+  readonly HolderEncryptionKey?: string
+  readonly ConfidentialBalanceSpending?: string
+  readonly ConfidentialBalanceInbox?: string
+  readonly ConfidentialBalanceVersion?: number
+  readonly IssuerEncryptedBalance?: string
+  readonly AuditorEncryptedBalance?: string
 }
 
 /**
@@ -106,6 +118,43 @@ function shapeIssuance(node: TokenNode, tokenID: string): TokenData {
     transferFee: (node.TransferFee ?? 0) / FEE_UNITS_PER_PERCENT,
     flags: decodeFlags(node.Flags),
     metadata: decodeMetadata(node.MPTokenMetadata),
+    canHoldConfidentialBalance: hasFlag(
+      node.Flags,
+      LSF_CAN_HOLD_CONFIDENTIAL_BALANCE,
+    ),
+    confidentialOutstandingAmount: node.ConfidentialOutstandingAmount ?? '0',
+    issuerEncryptionKey: node.IssuerEncryptionKey,
+    auditorEncryptionKey: node.AuditorEncryptionKey,
+  }
+}
+
+/**
+ * Shape a holder's `MPToken` into a list entry. A holding that has a
+ * confidential balance set up also carries its key, version and ciphertexts;
+ * the amounts stay encrypted.
+ *
+ * @param node - The raw `MPToken` node.
+ * @returns The shaped entry.
+ */
+function shapeHolding(node: HeldTokenNode): TokenListEntry {
+  const entry = {
+    tokenID: node.MPTokenIssuanceID,
+    balance: node.MPTAmount ?? '0',
+    hasConfidentialBalance: node.HolderEncryptionKey !== undefined,
+  }
+  if (node.HolderEncryptionKey === undefined) {
+    return entry
+  }
+  return {
+    ...entry,
+    holderEncryptionKey: node.HolderEncryptionKey,
+    confidentialBalanceVersion: node.ConfidentialBalanceVersion ?? 0,
+    raw: {
+      spending: node.ConfidentialBalanceSpending,
+      inbox: node.ConfidentialBalanceInbox,
+      issuerEncryptedBalance: node.IssuerEncryptedBalance,
+      auditorEncryptedBalance: node.AuditorEncryptedBalance,
+    },
   }
 }
 
@@ -168,9 +217,6 @@ export async function listTokens(
     type: 'mptoken',
     ledger_index: 'validated',
   })
-  const data = response.result.account_objects.map((node) => ({
-    tokenID: node.MPTokenIssuanceID,
-    balance: node.MPTAmount ?? '0',
-  }))
+  const data = response.result.account_objects.map(shapeHolding)
   return { tokens: data.map((entry) => entry.tokenID), data }
 }

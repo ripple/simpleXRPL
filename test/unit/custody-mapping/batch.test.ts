@@ -107,6 +107,23 @@ describe('toBatchInnerOperation', () => {
     })
   })
 
+  it.each(['IssuerEncryptionKey', 'AuditorEncryptionKey'])(
+    'refuses an MPTokenIssuanceSet carrying %s instead of leaving it out',
+    (field) => {
+      const registration = {
+        TransactionType: 'MPTokenIssuanceSet',
+        Account: SUBMITTER,
+        MPTokenIssuanceID: '0'.repeat(48),
+        Flags: GlobalFlags.tfInnerBatchTxn,
+        [field]: `02${'AB'.repeat(32)}`,
+      } as Inner
+
+      expect(() => toBatchInnerOperation(registration)).toThrow(
+        new RegExp(`MPTokenIssuanceSet\\.${field}`, 'u'),
+      )
+    },
+  )
+
   it('still rejects a flag the transactor has no Custody name for', () => {
     const flagged = payment(SUBMITTER, {
       // tfPartialPayment alongside the inner-Batch flag.

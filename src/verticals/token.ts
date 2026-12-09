@@ -10,9 +10,38 @@ import type {
 import { toLedgerAmount } from '../amount/index.js'
 import type { SubmissionResult } from '../domain/index.js'
 import { IntentValidationError } from '../errors.js'
+import { continueMultiStep } from '../orchestration/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
 
+import {
+  confidentialIssueKeys,
+  enableConfidential,
+  registerIssuanceKeys,
+} from './token.confidential.issuance.js'
+import {
+  confidentialClawback,
+  confidentialTransfer,
+  convertToConfidential,
+  convertToPublic,
+  mergeInbox,
+} from './token.confidential.js'
+import { retrieveConfidentialBalance } from './token.confidential.reads.js'
+import type {
+  TokenConfidentialBalanceParams,
+  TokenConfidentialBalanceResult,
+  TokenConfidentialClawbackIntent,
+  TokenConfidentialClawbackParams,
+  TokenConfidentialTransferIntent,
+  TokenConfidentialTransferParams,
+  TokenConvertToConfidentialIntent,
+  TokenConvertToConfidentialParams,
+  TokenConvertToPublicIntent,
+  TokenConvertToPublicParams,
+  TokenEnableConfidentialIntent,
+  TokenEnableConfidentialParams,
+  TokenMergeInboxParams,
+} from './token.confidential.types.js'
 import {
   buildIssuance,
   extractMptIssuanceId,
@@ -110,6 +139,13 @@ export class Token {
    * })
    * ```
    *
+   * With `allowConfidentialBalance: true` the token's holders may keep
+   * confidential balances, and `issue` runs a second transaction to register
+   * the issuer's (and optionally an auditor's) encryption key. If that second
+   * transaction fails, a {@link MultiStepFailureError} carries the created
+   * issuance (`committed[0].intent.mptIssuanceId`); register the keys with
+   * {@link Token.enableConfidential}.
+   *
    * @param params - Issuance settings (metadata required) and flag overrides.
    * @param options - Source account and fee override.
    * @returns The result, with the new `mptIssuanceId` as its intent output.
@@ -119,6 +155,7 @@ export class Token {
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenIssueIntent>> {
     const account = this.host.resolveAccount(options?.from)
+    const keys = confidentialIssueKeys(this.host, account, params)
 
     const result = await submitTransaction(this.host, {
       transaction: buildIssuance(account.address, params),
@@ -127,28 +164,26 @@ export class Token {
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
-
-    // xrpld path: issuance id is in the tx metadata.
-    // custody path: poll the Custody transactions API for ledger confirmation.
-    let mptIssuanceId = extractMptIssuanceId(result)
-    const pollIssuanceId = this.host.pollMptIssuanceId
-    if (
-      mptIssuanceId === '' &&
-      result.intentId !== undefined &&
-      pollIssuanceId !== undefined
-    ) {
-      mptIssuanceId = await pollIssuanceId(result.intentId)
+    const mptIssuanceId = await this.issuanceIdOf(result)
+    const issued = withIntent(result, { mptIssuanceId })
+    if (keys === undefined) {
+      return issued
     }
-    // Last resort: the custodian confirmed the tx but returned no issuance id
-    // (Ripple Custody omits it for MPT creates) — read it from the on-chain tx
-    // metadata by hash, the authoritative source.
-    if (mptIssuanceId === '' && result.txHash !== undefined) {
-      mptIssuanceId = await mptIssuanceIdFromLedger(
-        this.host.ledger,
-        result.txHash,
-      )
-    }
-    return withIntent(result, { mptIssuanceId })
+    // The issuance exists now; its keys go on in a second transaction. If
+    // that one fails, the error carries this result, with the issuance id,
+    // and `enableConfidential` finishes the job.
+    const registration = await continueMultiStep([issued], async () =>
+      registerIssuanceKeys(this.host, {
+        issuer: account,
+        mptIssuanceId,
+        keys,
+        enable: false,
+      }),
+    )
+    return withIntent(result, {
+      mptIssuanceId,
+      confidentialKeysTxHash: registration.txHash,
+    })
   }
 
   /**
@@ -357,6 +392,214 @@ export class Token {
       holder: params.holder,
       amount: params.amount.value,
     })
+  }
+
+  /**
+   * Let holders keep confidential balances of an existing token, by
+   * registering the issuer's (and optionally an auditor's) encryption key.
+   * Runs as the token's issuer. Local and external (KMS/HSM) signers only.
+   *
+   * For a token issued with `allowConfidentialBalance` whose keys are not on
+   * the ledger yet, this registers them. For a token issued without it, this
+   * also turns confidential balances on, which the ledger accepts only where
+   * the DynamicMPT amendment is enabled and the token did not lock the
+   * setting. Either way it is one-way: the keys cannot be replaced and
+   * confidential balances cannot be turned off again.
+   *
+   * @param params - The issuance and the keys (the issuer's defaults to the
+   *   confidential key bound to the issuer account).
+   * @param options - Issuer account and idempotency key.
+   * @returns The submission result, echoing the registered keys.
+   * @throws {@link ConfidentialKeyError} if no issuer key is given or bound.
+   */
+  public async enableConfidential(
+    params: TokenEnableConfidentialParams,
+    options?: TokenWriteOptions,
+  ): Promise<SubmissionResult<TokenEnableConfidentialIntent>> {
+    return enableConfidential(this.host, params, options)
+  }
+
+  /**
+   * Move part of the calling account's public balance of a token into its
+   * confidential balance. The amount converted is visible on the ledger; the
+   * resulting balance is not. Local and external (KMS/HSM) signers only.
+   *
+   * The account's first conversion registers its confidential key on the
+   * ledger, and an account can only receive confidential transfers once it
+   * has one: convert an amount of `'0'` to opt in without moving anything.
+   * Converted funds arrive in the account's inbox; `confidentialTransfer` and
+   * `convertToPublic` merge the inbox before spending.
+   *
+   * The account needs a confidential key bound on this client (see
+   * `account.createConfidentialKey`), must already hold the token, and
+   * cannot be the token's issuer.
+   *
+   * @param params - The MPT amount to convert.
+   * @param options - Source account and idempotency key.
+   * @returns The submission result.
+   * @throws {@link ConfidentialKeyError} if the account has no key bound, or
+   *   the bound key is not the one registered on the ledger.
+   */
+  public async convertToConfidential(
+    params: TokenConvertToConfidentialParams,
+    options?: TokenWriteOptions,
+  ): Promise<SubmissionResult<TokenConvertToConfidentialIntent>> {
+    return convertToConfidential(this.host, params, options)
+  }
+
+  /**
+   * Send a hidden amount of a token from the calling account's confidential
+   * balance to another holder. The sender, destination and token stay
+   * public; the amount and both balances do not. Local and external
+   * (KMS/HSM) signers only.
+   *
+   * The destination must already have a confidential balance (it has called
+   * `convertToConfidential` at least once). The amount lands in its inbox.
+   *
+   * By default (`mergeFirst`) funds waiting in the sender's inbox are merged
+   * first, in a separate transaction. If the send then fails, a
+   * {@link MultiStepFailureError} carries the merge; nothing is lost and the
+   * transfer can simply be retried.
+   *
+   * Building the proof decrypts the sender's balance, which takes longer the
+   * more of the token is held confidentially across all holders. Run one
+   * confidential operation at a time per account and token: each changes the
+   * balance the next one's proof is bound to.
+   *
+   * @param params - The destination, the MPT amount, and `mergeFirst`.
+   * @param options - Source account and idempotency key.
+   * @returns The send's submission result.
+   * @throws {@link ConfidentialKeyError} if the account has no key bound, or
+   *   the bound key is not the one registered on the ledger.
+   */
+  public async confidentialTransfer(
+    params: TokenConfidentialTransferParams,
+    options?: TokenWriteOptions,
+  ): Promise<SubmissionResult<TokenConfidentialTransferIntent>> {
+    return confidentialTransfer(this.host, params, options)
+  }
+
+  /**
+   * Fold the confidential funds the calling account has received (its inbox)
+   * into its spendable confidential balance. `confidentialTransfer` and
+   * `convertToPublic` do this on their own by default; call it directly to
+   * merge on a schedule instead. Local and external (KMS/HSM) signers only.
+   *
+   * A merge changes the balance that proofs are bound to, so do not run it
+   * while another confidential operation from the same account is in flight.
+   *
+   * @param params - The issuance id.
+   * @param options - Source account and idempotency key.
+   * @returns The submission result.
+   */
+  public async mergeInbox(
+    params: TokenMergeInboxParams,
+    options?: TokenWriteOptions,
+  ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
+    return mergeInbox(this.host, params, options)
+  }
+
+  /**
+   * Move part of the calling account's confidential balance of a token back
+   * into its public balance. The amount converted is visible on the ledger.
+   * Local and external (KMS/HSM) signers only.
+   *
+   * By default (`mergeFirst`) funds waiting in the account's inbox are merged
+   * first, in a separate transaction; see `confidentialTransfer`.
+   *
+   * @param params - The MPT amount to convert back, and `mergeFirst`.
+   * @param options - Source account and idempotency key.
+   * @returns The conversion's submission result.
+   * @throws {@link ConfidentialKeyError} if the account has no key bound, or
+   *   the bound key is not the one registered on the ledger.
+   */
+  public async convertToPublic(
+    params: TokenConvertToPublicParams,
+    options?: TokenWriteOptions,
+  ): Promise<SubmissionResult<TokenConvertToPublicIntent>> {
+    return convertToPublic(this.host, params, options)
+  }
+
+  /**
+   * Burn a holder's entire confidential balance, as the token's issuer.
+   * Unlike `clawback` there is no amount: it is always the whole confidential
+   * balance, the tokens leave circulation instead of returning to the issuer,
+   * and the holder's public balance is untouched. Local and external
+   * (KMS/HSM) signers only.
+   *
+   * By default (`lockHolderFirst`, when the token can be locked) the holder
+   * is locked first, in a separate transaction, so the balance cannot change
+   * under the clawback. The holder stays locked afterwards; release it with
+   * `unlock`.
+   *
+   * The issuer needs the confidential key matching the issuance's issuer
+   * encryption key bound on this client: the amount is read by decrypting
+   * the issuer's mirror of the holder's balance.
+   *
+   * @param params - The issuance id, the holder, and `lockHolderFirst`.
+   * @param options - Issuer account and idempotency key.
+   * @returns The clawback's submission result, with the amount burned.
+   * @throws {@link ConfidentialKeyError} if the issuer has no key bound, or
+   *   the bound key is not the one registered on the issuance.
+   */
+  public async confidentialClawback(
+    params: TokenConfidentialClawbackParams,
+    options?: TokenWriteOptions,
+  ): Promise<SubmissionResult<TokenConfidentialClawbackIntent>> {
+    return confidentialClawback(this.host, params, options)
+  }
+
+  /**
+   * Read a holder's confidential balance of a token, decrypted with whichever
+   * confidential key bound on this client can read it. No signer required.
+   *
+   * - The holder's own key reads the spendable balance and the inbox.
+   * - The issuer's or the auditor's key reads the total only.
+   * - With none of them bound, the amounts are `undefined`; the ciphertexts
+   *   are still returned under `raw`, to decrypt somewhere else.
+   *
+   * Decrypting takes longer the more of the token is held confidentially
+   * across all holders.
+   *
+   * @param params - The issuance id and the holder (default: the primary
+   *   signer's account).
+   * @returns The balance, or `undefined` data if the account does not hold
+   *   the token.
+   */
+  public async retrieveConfidentialBalance(
+    params: TokenConfidentialBalanceParams,
+  ): Promise<TokenConfidentialBalanceResult> {
+    return retrieveConfidentialBalance(this.host, params)
+  }
+
+  /**
+   * Find the id of the issuance a submitted `MPTokenIssuanceCreate` made.
+   *
+   * @param result - The create's submission result.
+   * @returns The MPT issuance id, or an empty string when it cannot be read.
+   */
+  private async issuanceIdOf(result: SubmissionResult): Promise<string> {
+    // xrpld path: issuance id is in the tx metadata.
+    // custody path: poll the Custody transactions API for ledger confirmation.
+    let mptIssuanceId = extractMptIssuanceId(result)
+    const pollIssuanceId = this.host.pollMptIssuanceId
+    if (
+      mptIssuanceId === '' &&
+      result.intentId !== undefined &&
+      pollIssuanceId !== undefined
+    ) {
+      mptIssuanceId = await pollIssuanceId(result.intentId)
+    }
+    // Last resort: the custodian confirmed the tx but returned no issuance id
+    // (Ripple Custody omits it for MPT creates) — read it from the on-chain tx
+    // metadata by hash, the authoritative source.
+    if (mptIssuanceId === '' && result.txHash !== undefined) {
+      mptIssuanceId = await mptIssuanceIdFromLedger(
+        this.host.ledger,
+        result.txHash,
+      )
+    }
+    return mptIssuanceId
   }
 
   /**

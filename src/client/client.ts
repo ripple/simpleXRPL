@@ -1,4 +1,5 @@
 import { Batch } from '../batch/index.js'
+import { ConfidentialKeyStore } from '../confidential/index.js'
 import { LocalSigner } from '../custodians/local/index.js'
 import { RippleCustody } from '../custodians/ripple/index.js'
 import type { Account, AccountSelector, Custodian } from '../domain/index.js'
@@ -119,6 +120,13 @@ export class SimpleXRPLClient implements SubmissionHost {
   public readonly intent: IntentInspector
 
   /**
+   * The confidential keys bound to accounts on this client. Bind one with
+   * `confidentialKeys` at init, `account.createConfidentialKey` or
+   * `account.bindConfidentialKey`.
+   */
+  public readonly confidentialKeys: ConfidentialKeyStore
+
+  /**
    * Poll the Ripple Custody transaction layer until the on-chain transaction
    * linked to `intentId` is confirmed, then return its MPT issuance ID.
    * `undefined` when the primary signer is not a Ripple Custody instance.
@@ -138,12 +146,14 @@ export class SimpleXRPLClient implements SubmissionHost {
     primarySigner: Custodian | undefined
     accountIndex: Map<string, Account>
     ledger: LedgerPort | undefined
+    confidentialKeys: ConfidentialKeyStore
   }) {
     this.network = state.network
     this.signers = state.signers
     this.primarySigner = state.primarySigner
     this.accountIndex = state.accountIndex
     this.ledgerInstance = state.ledger
+    this.confidentialKeys = state.confidentialKeys
     this.xrp = new XRP(this)
     this.iou = new IOU(this)
     this.token = new Token(this)
@@ -192,12 +202,16 @@ export class SimpleXRPLClient implements SubmissionHost {
    * @throws {@link AmbiguousAccountError} if an r-address is claimed by two custodians.
    * @throws {@link NetworkMismatchError} if a signer's primary account exists only
    *   on XRPL networks other than the one `xrpldUrl` points at.
+   * @throws {@link ConfidentialKeyError} if a `confidentialKeys` entry is invalid.
    */
   public static async init(
     config: SimpleXRPLConfig,
   ): Promise<SimpleXRPLClient> {
     const signers = config.signers ?? []
     assertDistinctTenants(signers)
+    const confidentialKeys = ConfidentialKeyStore.fromSeeds(
+      config.confidentialKeys,
+    )
     const primarySigner = SimpleXRPLClient.resolvePrimary(
       signers,
       config.primarySigner,
@@ -231,6 +245,7 @@ export class SimpleXRPLClient implements SubmissionHost {
       primarySigner,
       accountIndex: index,
       ledger,
+      confidentialKeys,
     })
   }
 

@@ -18,6 +18,11 @@ is rejected.
 | ------ | ------ | ------ | ------ |
 | `AccountSet` | signs locally | **native** | **native** |
 | `Clawback` | signs locally | **native** | raw fallback¹ |
+| `ConfidentialMPTClawback` | signs locally | not supported² | not supported² |
+| `ConfidentialMPTConvert` | signs locally | not supported² | not supported² |
+| `ConfidentialMPTConvertBack` | signs locally | not supported² | not supported² |
+| `ConfidentialMPTMergeInbox` | signs locally | not supported² | not supported² |
+| `ConfidentialMPTSend` | signs locally | not supported² | not supported² |
 | `CredentialAccept` | signs locally | raw fallback¹ | raw fallback¹ |
 | `CredentialCreate` | signs locally | raw fallback¹ | raw fallback¹ |
 | `CredentialDelete` | signs locally | raw fallback¹ | raw fallback¹ |
@@ -41,6 +46,12 @@ rejected with `SignerCapabilityError` — use a Local account or a custodian
 that natively supports it. The raw path signs the encoded transaction and
 submits it through the shared XRPL connection.
 
+² **not supported**: the SDK builds confidential MPT transactions itself, with
+the account's confidential key where one carries a proof, and does that only
+for an account signed locally or by an external signer (KMS/HSM). On a
+custodian account the write is rejected with `SignerCapabilityError`, with
+or without raw signing.
+
 ## Vertical → transactors
 
 Which XRPL transactors each vertical builds. Cross-reference with the table
@@ -52,7 +63,7 @@ above to see how a given method routes on each connector.
 | `credential` | `CredentialAccept`, `CredentialCreate`, `CredentialDelete` |
 | `domain` | `PermissionedDomainDelete`, `PermissionedDomainSet` |
 | `iou` | `AccountSet`, `Clawback`, `OfferCancel`, `OfferCreate`, `Payment`, `TrustSet` |
-| `token` | `Clawback`, `MPTokenAuthorize`, `MPTokenIssuanceCreate`, `MPTokenIssuanceDestroy`, `MPTokenIssuanceSet`, `Payment` |
+| `token` | `Clawback`, `ConfidentialMPTClawback`, `ConfidentialMPTConvert`, `ConfidentialMPTConvertBack`, `ConfidentialMPTMergeInbox`, `ConfidentialMPTSend`, `MPTokenAuthorize`, `MPTokenIssuanceCreate`, `MPTokenIssuanceDestroy`, `MPTokenIssuanceSet`, `Payment` |
 | `xrp` | `OfferCancel`, `OfferCreate`, `Payment` |
 
 ## Operation → native support
@@ -87,6 +98,12 @@ operation in-process. Read operations emit no transactor and are omitted.
 | `Token.destroy()` | `MPTokenIssuanceDestroy` | **native** | raw fallback¹ |
 | `Token.transfer()` | `Payment` | **native** | raw fallback¹ |
 | `Token.clawback()` | `Clawback` | **native** | raw fallback¹ |
+| `Token.enableConfidential()` | `MPTokenIssuanceSet` | not supported² | not supported² |
+| `Token.convertToConfidential()` | `ConfidentialMPTConvert` | not supported² | not supported² |
+| `Token.mergeInbox()` | `ConfidentialMPTMergeInbox` | not supported² | not supported² |
+| `Token.confidentialTransfer()` | `ConfidentialMPTMergeInbox`, `ConfidentialMPTSend` | not supported² | not supported² |
+| `Token.convertToPublic()` | `ConfidentialMPTMergeInbox`, `ConfidentialMPTConvertBack` | not supported² | not supported² |
+| `Token.confidentialClawback()` | `MPTokenIssuanceSet`, `ConfidentialMPTClawback` | not supported² | not supported² |
 | `Domain.create()` | `PermissionedDomainSet` | raw fallback¹ | raw fallback¹ |
 | `Domain.setCredentials()` | `PermissionedDomainSet` | raw fallback¹ | raw fallback¹ |
 | `Domain.delete()` | `PermissionedDomainDelete` | raw fallback¹ | raw fallback¹ |
@@ -111,6 +128,15 @@ MPT — MPTs aren't DEX-tradeable — so they route purely on their `OfferCreate
 `OfferCancel` legs: `buyOffer` / `sellOffer` are native on both custodians,
 while `cancelOffer` is native on Palisade but falls back to raw on Ripple
 Custody, which doesn't natively model `OfferCancel`.
+
+² **not supported**: the confidential MPT operations run only for an account
+signed locally or by an external signer (KMS/HSM); on a custodian account they
+are rejected with `SignerCapabilityError`, with or without raw signing. The
+operations that list `ConfidentialMPTMergeInbox` or `MPTokenIssuanceSet`
+first send it as a separate transaction, and only when it is needed.
+`Token.issue` with `allowConfidentialBalance` is likewise local or external
+only, and follows the create with an `MPTokenIssuanceSet` that registers the
+confidential keys.
 
 ---
 

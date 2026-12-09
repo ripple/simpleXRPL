@@ -177,6 +177,10 @@ describe('Token.list', () => {
     )
     const { tokens, data } = await client.token.list()
     expect(tokens).toEqual([MPT_ID])
-    expect(data[0]).toEqual({ tokenID: MPT_ID, balance: '42' })
+    expect(data[0]).toEqual({
+      tokenID: MPT_ID,
+      balance: '42',
+      hasConfidentialBalance: false,
+    })
   })
 })

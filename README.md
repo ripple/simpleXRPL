@@ -146,6 +146,136 @@ recent.cursor // set when older history remains; pass it back to continue
 
 See [`examples/14-batch.ts`](./examples/14-batch.ts).
 
+## Confidential MPT balances
+
+A token issued with `allowConfidentialBalance` lets holders keep part of their
+balance as a
+[confidential balance](https://github.com/XRPLF/XRPL-Standards/tree/master/XLS-0096-confidential-mpt):
+the amounts are stored encrypted on the ledger. Who pays whom stays visible;
+how much does not. The ledger needs the ConfidentialTransfer amendment, which
+is enabled on Devnet and not yet on Testnet or Mainnet.
+
+```ts
+// A confidential key per account, separate from its signing key.
+client.account.createConfidentialKey() // the issuer (primary account)
+client.account.createConfidentialKey({ account: alice })
+client.account.createConfidentialKey({ account: bob })
+
+const issued = await client.token.issue({
+  metadata,
+  allowConfidentialBalance: true,
+})
+const asset = mpt(issued.intent.mptIssuanceId, 0)
+// ...authorize the holders and send alice a public balance as usual, then:
+
+await client.token.convertToConfidential(
+  { amount: { asset, value: '600' } },
+  { from: alice },
+)
+// '0' only registers bob's key, which is what lets him receive.
+await client.token.convertToConfidential(
+  { amount: { asset, value: '0' } },
+  { from: bob },
+)
+await client.token.confidentialTransfer(
+  { to: bob, amount: { asset, value: '250' } },
+  { from: alice },
+)
+const { data } = await client.token.retrieveConfidentialBalance({
+  mptIssuanceId: issued.intent.mptIssuanceId,
+  holder: bob,
+})
+```
+
+| Method                              | What it does                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `account.createConfidentialKey`     | Generates a confidential key and binds it to an account on this client    |
+| `account.bindConfidentialKey`       | Binds a stored key (same as `confidentialKeys` at init)                   |
+| `token.issue`                       | With `allowConfidentialBalance`: creates the token and registers its keys |
+| `token.enableConfidential`          | Registers the keys on an existing token, turning the feature on if needed |
+| `token.convertToConfidential`       | Moves public balance into the account's confidential balance              |
+| `token.confidentialTransfer`        | Sends a hidden amount to another holder                                   |
+| `token.mergeInbox`                  | Folds received funds into the spendable balance                           |
+| `token.convertToPublic`             | Moves confidential balance back to the public balance                     |
+| `token.confidentialClawback`        | As the issuer, burns a holder's whole confidential balance                |
+| `token.retrieveConfidentialBalance` | Reads a balance and decrypts what the keys bound on this client can see   |
+
+- **Signers:** these run for accounts signed locally or by an external signer
+  (KMS/HSM). On a Ripple Custody or Palisade account they throw
+  `SignerCapabilityError`.
+- **Confidential keys:** the SDK holds them in this process, whichever signer
+  the account uses. `createConfidentialKey` returns a `seed`: store it like any
+  other secret and pass it back at the next start (`confidentialKeys` at init,
+  or `bindConfidentialKey`). It is the only thing that can spend or read the
+  account's confidential balance, and a key registered on the ledger cannot be
+  replaced.
+- **Issuers and auditors:** the issuer's key defaults to the one bound to the
+  issuer account. Pass `auditorEncryptionKey` to `issue` to let a third party
+  read every holder's total; it can't be added afterwards. An issuer can't hold
+  a confidential balance of its own token.
+- **Inbox:** received funds, conversions included, land in an inbox and can't
+  be spent until merged. `confidentialTransfer` and `convertToPublic` merge
+  first when the inbox holds anything (`mergeFirst: false` turns that off) and
+  report the merge in `intent.mergeTxHash`.
+- **Several transactions:** `issue` (create, then keys), a merge before a
+  spend, and the lock before a clawback are separate transactions. If a later
+  one fails, the call throws `MultiStepFailureError` with the ones already on
+  the ledger in `committed`. After a failed `issue`, finish with
+  `enableConfidential` instead of issuing again.
+- **Clawback:** `confidentialClawback` always takes the whole confidential
+  balance and leaves the public balance alone. By default it locks the holder
+  first so the balance can't change while it is read; the holder stays locked
+  until `token.unlock`.
+- **Reading balances:** amounts are in base units. The holder's key reads the
+  spendable balance and the inbox; the issuer's or an auditor's key reads only
+  the total; with none of them bound, `data.raw` still carries the ciphertexts.
+  `token.retrieve` and `token.list` report the public parts
+  (`canHoldConfidentialBalance`, `confidentialOutstandingAmount`,
+  `hasConfidentialBalance`).
+- **Speed:** recovering an amount from its ciphertext is a search that grows
+  with the token's total confidential supply in base units, and sends,
+  conversions back, clawbacks, and balance reads all do it. Expect seconds per
+  million base units held confidentially across all holders, so prefer a small
+  `assetScale` for tokens that will carry large confidential amounts. The
+  search is synchronous: nothing else in the process runs until it finishes.
+- **Batch:** every confidential write except `token.issue` can go in
+  `batch.submit`, mixed with any other operation, for accounts signed locally
+  or by an external signer. The proofs are built when the Batch is assembled,
+  each against the balance the operations before it leave behind, so a merge
+  and the send that spends it can land together or not at all:
+
+  ```ts
+  await client.batch.submit(
+    'allOrNothing',
+    (op) => [
+      op.token.mergeInbox({ mptIssuanceId }),
+      op.token.confidentialTransfer({ to: bob, amount }),
+    ],
+    { from: alice },
+  )
+  ```
+
+  Inside a Batch each operation is exactly one transaction: nothing is merged
+  or locked automatically, so queue `op.token.mergeInbox` or `op.token.lock`
+  ahead of the operation that needs it (`mergeFirst: true` and
+  `lockHolderFirst: true` are refused). A holder can register its key
+  (`convertToConfidential` with `'0'`) and be paid in the same Batch.
+
+  Some orders leave a balance the SDK can't predict, and are refused before
+  anything is signed; split them across two Batches:
+
+  - spending or merging an account's first-ever conversion;
+  - sending to an account after it merged its inbox;
+  - merging an inbox again after a merge and then a conversion into it;
+  - anything but a new conversion for a holder after it was clawed back.
+
+  Each proof assumes the operations before it applied. In a mode other than
+  `allOrNothing`, an operation that fails therefore also fails the later
+  confidential operations on the same balance. A Batch that a Ripple Custody
+  account submits can't carry confidential operations.
+
+See [`examples/15-confidential-mpt.ts`](./examples/15-confidential-mpt.ts).
+
 ## Native operations and the raw-signing fallback
 
 Each custodian models a subset of XRPL transactors as **native operations**: the

@@ -1,3 +1,6 @@
+import type { ConfidentialBatchOperation } from 'xrpl'
+
+import type { ConfidentialKeyStore } from '../confidential/keys.js'
 import type {
   Account,
   AccountSelector,
@@ -46,6 +49,12 @@ export interface SubmissionHost {
   pollMptIssuanceId?: (intentId: string) => Promise<string>
 
   /**
+   * The confidential keys bound to accounts on this client, used to build and
+   * read confidential token balances. Absent on a host that holds none.
+   */
+  readonly confidentialKeys?: ConfidentialKeyStore
+
+  /**
    * Capture mode. When set, a write records its fully built, validated
    * submission here instead of signing and submitting it, and receives the
    * returned placeholder in place of a real result.
@@ -58,4 +67,40 @@ export interface SubmissionHost {
    * @returns A placeholder result; nothing was submitted.
    */
   capture?: (request: SubmitRequest) => SubmissionResult
+
+  /**
+   * Capture mode for a confidential token operation. Its proof is bound to
+   * the transaction's final sequence number and to the balance the previous
+   * operation leaves behind, neither of which is known until the whole Batch
+   * is laid out. So the operation is recorded as a recipe here, and its
+   * transaction is built when the Batch is assembled.
+   *
+   * @param queued - The operation to build later, with the account it acts as.
+   * @returns A placeholder result; nothing was built or submitted.
+   */
+  captureConfidential?: (
+    queued: QueuedConfidentialOperation,
+  ) => SubmissionResult
 }
+
+/** A confidential token operation recorded for a Batch instead of submitted. */
+export interface QueuedConfidentialOperation {
+  /** What to build: the builder's inputs, minus the sequence number. */
+  readonly operation: ConfidentialBatchOperation
+
+  /** The resolved account the operation acts as. */
+  readonly account: Account
+
+  /**
+   * The caller's per-submission options, passed on untouched so whatever
+   * handles the operation honours or refuses them: the signer on its own
+   * submission, the Batch for an inner transaction, which takes none.
+   */
+  readonly options?: ConfidentialSubmitOptions
+}
+
+/** The per-submission options a confidential operation passes on. */
+export type ConfidentialSubmitOptions = Pick<
+  SubmitRequest,
+  'fee' | 'dryRun' | 'idempotencyKey'
+>
