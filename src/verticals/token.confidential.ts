@@ -28,7 +28,7 @@ import {
 import type { HoldingNode, IssuanceNode } from '../confidential/ledger-state.js'
 import {
   assertNoExtraStepInBatch,
-  earlierStepOptions,
+  extraStepOptions,
   isQueueing,
   submitConfidential,
   submitOptions,
@@ -353,7 +353,7 @@ async function lockHolderFirst(
     Flags: MPTokenIssuanceSetFlags.tfMPTLock,
   }
   return submitTransaction(host, {
-    ...earlierStepOptions(context.options),
+    ...extraStepOptions(context.options),
     transaction,
     account: context.issuer,
   })

@@ -8,6 +8,7 @@ import type {
 } from 'xrpl'
 
 import { toLedgerAmount } from '../amount/index.js'
+import { extraStepOptions } from '../confidential/submit.js'
 import type { SubmissionResult } from '../domain/index.js'
 import { IntentValidationError } from '../errors.js'
 import { continueMultiStep } from '../orchestration/index.js'
@@ -178,6 +179,7 @@ export class Token {
         mptIssuanceId,
         keys,
         enable: false,
+        options: extraStepOptions(options),
       }),
     )
     return withIntent(result, {

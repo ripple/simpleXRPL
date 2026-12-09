@@ -25,7 +25,7 @@ import {
 import type { HoldingNode, IssuanceNode } from './ledger-state.js'
 import {
   assertNoExtraStepInBatch,
-  earlierStepOptions,
+  extraStepOptions,
   isQueueing,
   submitConfidential,
 } from './submit.js'
@@ -175,7 +175,7 @@ export async function mergeInboxFirst(
       mptIssuanceID: mptIssuanceId,
     },
     account,
-    options: earlierStepOptions(step.options),
+    options: extraStepOptions(step.options),
   })
   return merged.result
 }

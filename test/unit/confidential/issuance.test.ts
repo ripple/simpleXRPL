@@ -4,6 +4,7 @@ import {
   ConfidentialKeyError,
   IntentValidationError,
   MultiStepFailureError,
+  SignerCapabilityError,
 } from '../../../src/index.js'
 
 import {
@@ -139,6 +140,24 @@ describe('Token.issue with allowConfidentialBalance', () => {
     ).rejects.toThrow(IntentValidationError)
     expect(world.ledger.submitted).toHaveLength(0)
   })
+
+  it.each([{ dryRun: true }, { fee: { maxFeeDrops: '5000' } }])(
+    'submits neither transaction when the signer refuses %j',
+    async (options) => {
+      const world = await confidentialWorld()
+
+      const error = await failureOf(
+        world.client.token.issue(
+          { metadata: METADATA, allowConfidentialBalance: true },
+          options,
+        ),
+      )
+
+      // Refused on the create, so the key registration is never reached.
+      expect(error).toBeInstanceOf(SignerCapabilityError)
+      expect(world.ledger.submitted).toHaveLength(0)
+    },
+  )
 
   it('carries the created issuance when the key registration fails', async () => {
     const world = await confidentialWorld()

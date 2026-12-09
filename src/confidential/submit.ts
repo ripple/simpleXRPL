@@ -135,14 +135,15 @@ export function submitOptions(
 }
 
 /**
- * The options for a step an operation runs ahead of its own transaction. The
+ * The options for a step an operation runs besides its own transaction: a
+ * merge or lock ahead of it, or the key registration after an issuance. The
  * step is a submission of its own, so it takes the caller's `fee` and
  * `dryRun` and not the idempotency key, which names the operation itself.
  *
  * @param options - The caller's per-call options.
- * @returns The options to submit the earlier step with.
+ * @returns The options to submit the extra step with.
  */
-export function earlierStepOptions(
+export function extraStepOptions(
   options: ConfidentialSubmitOptions | undefined,
 ): ConfidentialSubmitOptions {
   return { fee: options?.fee, dryRun: options?.dryRun }
