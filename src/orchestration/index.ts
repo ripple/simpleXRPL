@@ -1,1 +1,1 @@
-export { runMultiStep } from './multi-step.js'
+export { continueMultiStep, runMultiStep } from './multi-step.js'

@@ -1,8 +1,23 @@
-import { BatchFlags, GlobalFlags, convertTxFlagsToNumber } from 'xrpl'
-import type { Batch, SubmittableTransaction, Transaction } from 'xrpl'
+import {
+  BatchFlags,
+  GlobalFlags,
+  convertTxFlagsToNumber,
+  prepareConfidentialBatch,
+} from 'xrpl'
+import type {
+  Batch,
+  ConfidentialBatchOperation,
+  SubmittableTransaction,
+  Transaction,
+} from 'xrpl'
 
-import { IntentValidationError } from '../errors.js'
+import { assertPredictableOrder } from '../confidential/batch-order.js'
+import { isNotABuildFailure } from '../confidential/build.js'
+import { builderClient } from '../confidential/ledger-state.js'
+import { IntentValidationError, SignerCapabilityError } from '../errors.js'
+import type { LedgerPort } from '../ports/index.js'
 
+import type { CapturedOperation } from './capture.js'
 import type { BatchMode } from './types.js'
 
 /** A Batch needs at least this many inner transactions (a ledger rule). */
@@ -40,7 +55,27 @@ export function batchModeOfFlags(flags: unknown): BatchMode | undefined {
 }
 
 /** An inner transaction as a Batch carries it. */
-type InnerTransaction = Batch['RawTransactions'][number]['RawTransaction']
+export type InnerTransaction =
+  Batch['RawTransactions'][number]['RawTransaction']
+
+/**
+ * One operation of a Batch before it is assembled: a built transaction, or a
+ * confidential token operation whose transaction can only be built once its
+ * place in the Batch is known.
+ */
+export type BatchInner = InnerTransaction | ConfidentialBatchOperation
+
+/**
+ * Whether an operation is a confidential one still to be built.
+ *
+ * @param inner - The operation.
+ * @returns `true` for a confidential operation.
+ */
+export function isConfidentialInner(
+  inner: BatchInner,
+): inner is ConfidentialBatchOperation {
+  return 'operation' in inner
+}
 
 /** Ledger-generated transaction types, which no account can submit. */
 const PSEUDO_TRANSACTIONS: ReadonlySet<string> = new Set([
@@ -119,6 +154,19 @@ export function toInnerTransaction(transaction: Transaction): InnerTransaction {
 }
 
 /**
+ * Turn what a queued operation captured into the Batch's operation: its
+ * transaction marked as an inner one, or the confidential operation as is.
+ *
+ * @param captured - What the operation captured.
+ * @returns The Batch's operation.
+ */
+export function toBatchInner(captured: CapturedOperation): BatchInner {
+  return captured.kind === 'transaction'
+    ? toInnerTransaction(captured.request.transaction)
+    : captured.queued.operation
+}
+
+/**
  * Assemble the outer Batch transaction around its inner transactions.
  *
  * @param mode - The Batch mode.
@@ -146,22 +194,124 @@ export function buildBatch(
  * account, which signs the outer transaction instead.
  *
  * @param account - The submitting account's address.
- * @param inners - The inner transactions.
+ * @param inners - The Batch's operations.
  * @returns The distinct co-signer addresses, in first-appearance order.
  */
 export function requiredBatchSigners(
   account: string,
-  inners: readonly InnerTransaction[],
+  inners: readonly BatchInner[],
 ): string[] {
   const required = new Set<string>()
   for (const inner of inners) {
-    required.add(inner.Delegate ?? inner.Account)
-    // `Counterparty` exists only on some transaction types.
-    const counterparty: unknown = Reflect.get(inner, 'Counterparty')
-    if (typeof counterparty === 'string') {
-      required.add(counterparty)
+    if (isConfidentialInner(inner)) {
+      required.add(inner.account)
+    } else {
+      required.add(inner.Delegate ?? inner.Account)
+      // `Counterparty` exists only on some transaction types.
+      const counterparty: unknown = Reflect.get(inner, 'Counterparty')
+      if (typeof counterparty === 'string') {
+        required.add(counterparty)
+      }
     }
   }
   required.delete(account)
   return Array.from(required)
+}
+
+/** A Batch laid out and ready to be assembled and autofilled. */
+export interface BatchLayout {
+  /** The Batch mode. */
+  readonly mode: BatchMode
+
+  /** The submitting account's address. */
+  readonly account: string
+
+  /** The operations, in execution order. */
+  readonly inners: readonly BatchInner[]
+
+  /** How many accounts co-sign, which the outer fee must cover. */
+  readonly signersCount: number
+}
+
+/**
+ * Assemble and autofill a Batch that carries confidential token operations.
+ *
+ * A confidential proof is bound to its transaction's sequence number, and to
+ * the balance and version the previous operation on the same balance leaves
+ * behind. Both depend on the operation's place in the Batch, so the
+ * transactions are built here, in order, each against the state predicted
+ * from the ones before it, rather than when the operations were queued.
+ *
+ * @param ledger - The ledger connection to read state and autofill through.
+ * @param layout - The Batch's mode, account, operations and co-signer count.
+ * @returns The autofilled Batch, with every inner sequence already fixed.
+ * @throws {@link IntentValidationError} if an operation cannot be built, or
+ *   the order of the operations leaves a balance that cannot be predicted.
+ */
+async function assembleConfidentialBatch(
+  ledger: LedgerPort,
+  layout: BatchLayout,
+): Promise<Transaction> {
+  assertPredictableOrder(layout.inners.filter(isConfidentialInner))
+  try {
+    return await prepareConfidentialBatch(builderClient(ledger), {
+      account: layout.account,
+      inners: Array.from(layout.inners),
+      batchFlags: MODE_FLAGS[layout.mode],
+      signersCount: layout.signersCount,
+    })
+  } catch (error) {
+    if (isNotABuildFailure(error)) {
+      throw error
+    }
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new IntentValidationError(
+      `Could not build the Batch's confidential operations: ${reason}. The ` +
+        'usual causes are a confidential balance smaller than an amount, a ' +
+        'balance an earlier operation in the Batch reset (a merged inbox, a ' +
+        'clawed-back holder), or a confidential key that does not match the ' +
+        'one on the ledger.',
+      { cause: error },
+    )
+  }
+}
+
+/**
+ * Turn a laid-out Batch into the autofilled transaction: every inner
+ * sequence assigned and the outer fee priced. Nothing is signed here.
+ *
+ * @param ledger - The ledger connection to autofill through.
+ * @param layout - The Batch's mode, account, operations and co-signer count.
+ * @returns The autofilled Batch.
+ */
+export async function autofillBatch(
+  ledger: LedgerPort,
+  layout: BatchLayout,
+): Promise<Transaction> {
+  if (layout.inners.some(isConfidentialInner)) {
+    return assembleConfidentialBatch(ledger, layout)
+  }
+  return ledger.autofill(
+    buildBatch(layout.mode, layout.account, plainInners(layout.inners)),
+    layout.signersCount,
+  )
+}
+
+/**
+ * The operations of a Batch that carries no confidential ones.
+ *
+ * @param inners - The Batch's operations.
+ * @returns The same operations, as built transactions.
+ * @throws {@link SignerCapabilityError} if one is a confidential operation.
+ */
+export function plainInners(inners: readonly BatchInner[]): InnerTransaction[] {
+  return inners.map((inner) => {
+    if (isConfidentialInner(inner)) {
+      throw new SignerCapabilityError(
+        'A confidential token operation can only go in a Batch that an ' +
+          'account held by a local or external (KMS/HSM) signer submits.',
+      )
+    }
+    return inner
+  })
 }

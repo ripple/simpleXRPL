@@ -171,6 +171,22 @@ const METHODS: Record<string, Record<string, [Make, string]>> = {
   },
 }
 
+/**
+ * The confidential token methods are batchable too. They need confidential
+ * keys and encrypted balances on the ledger, so what each one queues is
+ * covered with that fixture, in `test/unit/confidential/batch.test.ts`.
+ */
+const CONFIDENTIAL_METHODS: Record<string, readonly string[]> = {
+  token: [
+    'enableConfidential',
+    'convertToConfidential',
+    'mergeInbox',
+    'confidentialTransfer',
+    'convertToPublic',
+    'confidentialClawback',
+  ],
+}
+
 const CASES = Object.entries(METHODS).flatMap(([vertical, methods]) =>
   Object.entries(methods).map(
     ([method, [make, type]]) => [`${vertical}.${method}`, make, type] as const,
@@ -201,7 +217,12 @@ describe('the Batch builder', () => {
     for (const [vertical, methods] of Object.entries(METHODS)) {
       expect(
         sorted(Object.keys(builder[vertical as keyof BatchBuilder])),
-      ).toEqual(sorted(Object.keys(methods)))
+      ).toEqual(
+        sorted([
+          ...Object.keys(methods),
+          ...(CONFIDENTIAL_METHODS[vertical] ?? []),
+        ]),
+      )
     }
   })
 

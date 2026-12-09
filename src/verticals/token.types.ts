@@ -3,6 +3,8 @@ import type { MPTokenMetadata } from 'xrpl'
 import type { Amount } from '../amount/index.js'
 import type { AccountSelector, FeeIntent } from '../domain/index.js'
 
+import type { ConfidentialBalanceCiphertexts } from './token.confidential.types.js'
+
 /** Per-call options shared by the token operations. */
 export interface TokenWriteOptions {
   /** Source account; defaults to the primary signer's primary account. */
@@ -120,6 +122,36 @@ export interface TokenIssueParams {
    * @defaultValue `{ canLock: true, requireAuth: false, canEscrow: true, canTrade: true, canTransfer: true, canClawback: true }`
    */
   readonly flags?: TokenIssueFlags
+  /**
+   * Let holders keep confidential balances of this token: amounts they hold
+   * and send are encrypted on the ledger. This is the issuer's permission;
+   * each holder opts in with `Token.convertToConfidential`. The issuer itself
+   * cannot hold a confidential balance of its own token. Cannot be combined
+   * with a `transferFee`. Local and external (KMS/HSM) signers only.
+   *
+   * When `true`, `issue` submits a second transaction that registers the
+   * encryption keys below.
+   *
+   * @defaultValue `false`
+   */
+  readonly allowConfidentialBalance?: boolean
+  /**
+   * The issuer's confidential public key (33 bytes, hex), for a token with
+   * `allowConfidentialBalance`. Every holder's balance is mirrored under it,
+   * and `Token.confidentialClawback` needs the matching secret. It cannot be
+   * replaced once registered.
+   *
+   * @defaultValue The confidential key bound to the issuer account on this client.
+   */
+  readonly issuerEncryptionKey?: string
+  /**
+   * An auditor's confidential public key (33 bytes, hex), for a token with
+   * `allowConfidentialBalance`. Balances are also mirrored under it so the
+   * auditor can read them. It cannot be added after issuance.
+   *
+   * @defaultValue No auditor.
+   */
+  readonly auditorEncryptionKey?: string
 }
 
 /** Parameters for `Token.authorize` / `Token.unauthorize` (calling account). */
@@ -170,6 +202,12 @@ export interface TokenClawbackParams {
 export interface TokenIssueIntent {
   /** The id of the newly created MPT issuance. */
   readonly mptIssuanceId: string
+  /**
+   * The transaction that registered the encryption keys, for a token issued
+   * with `allowConfidentialBalance`. The result's own `txHash` is the
+   * transaction that created the issuance.
+   */
+  readonly confidentialKeysTxHash?: string
 }
 
 /** An MPT issuance's capability flags, decoded to booleans. */
@@ -206,6 +244,14 @@ export interface TokenData {
   readonly flags: TokenFlags
   /** Decoded XLS-89 metadata, if present and well-formed. */
   readonly metadata?: MPTokenMetadata
+  /** Whether holders may keep confidential balances of this token. */
+  readonly canHoldConfidentialBalance: boolean
+  /** Amount currently held in confidential balances (base units). */
+  readonly confidentialOutstandingAmount: string
+  /** The issuer's confidential public key (hex), once registered. */
+  readonly issuerEncryptionKey?: string
+  /** The auditor's confidential public key (hex), if one is registered. */
+  readonly auditorEncryptionKey?: string
 }
 
 /** Parameters for {@link Token.retrieve}. */
@@ -226,8 +272,23 @@ export interface TokenRetrieveResult {
 export interface TokenListEntry {
   /** The MPT issuance id. */
   readonly tokenID: string
-  /** The account's balance (present for `role: 'holder'`). */
+  /**
+   * The account's public balance (present for `role: 'holder'`). A
+   * confidential balance is not included; read it with
+   * `Token.retrieveConfidentialBalance`.
+   */
   readonly balance?: string
+  /**
+   * Whether the account has a confidential balance of this token set up
+   * (present for `role: 'holder'`). The amount is not decrypted here.
+   */
+  readonly hasConfidentialBalance?: boolean
+  /** The account's registered confidential public key (hex), once it has one. */
+  readonly holderEncryptionKey?: string
+  /** How many times the account's spendable confidential balance has changed. */
+  readonly confidentialBalanceVersion?: number
+  /** The confidential balance ciphertexts as stored, once it has any. */
+  readonly raw?: ConfidentialBalanceCiphertexts
   /** The full issuance snapshot (present for `role: 'issuer'`). */
   readonly issuance?: TokenData
 }

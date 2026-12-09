@@ -38,6 +38,9 @@ export * from './amount/index.js'
 export * from './verticals/index.js'
 export * from './batch/index.js'
 
+// Confidential token balances: the keys a client holds for them.
+export * from './confidential/index.js'
+
 // Production ledger port.
 export * from './ledger/index.js'
 

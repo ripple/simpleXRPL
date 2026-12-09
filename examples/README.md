@@ -28,6 +28,7 @@ account (and, for the Palisade samples, sandbox credentials).
 | [09-cross-custodian-workflow.ts](./09-cross-custodian-workflow.ts)     | Sequencing work across two custodians — Ripple Custody issuer + Palisade holder — via vertical verbs                          |
 | [13-palisade-api-escape-hatch.ts](./13-palisade-api-escape-hatch.ts)   | Calling any Palisade operation the verticals don't model, via the typed `palisade.api.call(operationId, …)` secondary surface |
 | [14-batch.ts](./14-batch.ts)                                           | Submitting several operations as one Batch transaction: modes, co-signing accounts, and reading per-operation results         |
+| [15-confidential-mpt.ts](./15-confidential-mpt.ts)                     | Confidential MPT balances (XLS-96): confidential keys, converting, transferring, reading balances, and confidential clawback  |
 
 ## External signing (KMS / HSM)
 

@@ -19,10 +19,13 @@ import { validateProtocol } from '../pipeline/pipeline.js'
 import {
   assertBatchMode,
   assertOperationCount,
+  autofillBatch,
   buildBatch,
+  plainInners,
   requiredBatchSigners,
-  toInnerTransaction,
+  toBatchInner,
 } from './assemble.js'
+import type { BatchInner } from './assemble.js'
 import { captureBatch } from './capture.js'
 import type { BatchCapture } from './capture.js'
 import { retrieveBatch } from './reads.js'
@@ -145,34 +148,31 @@ function ledgerIndexOf(result: SubmissionResult): number | undefined {
   return typeof ledgerIndex === 'number' ? ledgerIndex : undefined
 }
 
-/** An inner transaction as a Batch carries it. */
-type InnerTransaction = ReturnType<typeof toInnerTransaction>
-
 /**
- * Redeem the operations a callback returned for the inner transactions they
- * captured, in order.
+ * Redeem the operations a callback returned for what they captured, in
+ * order: a built transaction each, or a confidential operation the Batch
+ * builds when it is assembled.
  *
  * @param operations - What the caller's callback returned.
  * @param capture - The capture the callback's builder belongs to.
- * @returns The inner transactions.
+ * @returns The Batch's operations.
  * @throws {@link IntentValidationError} if there are too few or too many
  * operations, or one is invalid or not from this Batch's builder.
  */
 async function collectInners(
   operations: readonly BatchOperation[],
   capture: BatchCapture,
-): Promise<InnerTransaction[]> {
+): Promise<BatchInner[]> {
   if (!Array.isArray(operations)) {
     throw new IntentValidationError(
       'The Batch callback must return an array of operations.',
     )
   }
   assertOperationCount(operations.length)
-  const inners: InnerTransaction[] = []
+  const inners: BatchInner[] = []
   for (const operation of operations) {
     // eslint-disable-next-line no-await-in-loop -- in order: the first invalid operation is the one reported
-    const request = await capture.take(operation)
-    inners.push(toInnerTransaction(request.transaction))
+    inners.push(toBatchInner(await capture.take(operation)))
   }
   return inners
 }
@@ -191,8 +191,8 @@ interface PreparedBatch {
   /** The Batch mode. */
   readonly mode: BatchMode
 
-  /** The inner transactions, in order. */
-  readonly inners: readonly InnerTransaction[]
+  /** The operations, in order. */
+  readonly inners: readonly BatchInner[]
 
   /** The accounts, other than the submitter, that must co-sign. */
   readonly cosigners: readonly Account[]
@@ -386,7 +386,9 @@ export class Batch {
   ): Promise<SubmittedBatch> {
     const { mode, inners, cosigners, context } = prepared
     const submitter = context.account
-    const batch = buildBatch(mode, submitter.address, inners)
+    // That backend builds every inner transaction itself, which it cannot do
+    // for a confidential one: those need the account's confidential key.
+    const batch = buildBatch(mode, submitter.address, plainInners(inners))
     validateProtocol(batch)
     const result = await submitter.signer.submitBatch?.({
       batch,
@@ -428,10 +430,12 @@ export class Batch {
     // must cover one extra signature per co-signer. Co-signatures cover the
     // result, so nothing may change after this point.
     const batch = asBatch(
-      await this.host.ledger.autofill(
-        buildBatch(mode, context.account.address, inners),
-        cosigners.length,
-      ),
+      await autofillBatch(this.host.ledger, {
+        mode,
+        account: context.account.address,
+        inners,
+        signersCount: cosigners.length,
+      }),
     )
     validateProtocol(batch)
     // Inner hashes are fixed before submission: they are how each inner

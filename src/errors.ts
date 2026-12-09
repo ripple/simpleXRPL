@@ -70,6 +70,13 @@ export class SignerCapabilityError extends SimpleXRPLError {}
 export class NoSignerError extends SimpleXRPLError {}
 
 /**
+ * A confidential balance operation could not find or use the confidential
+ * key it needs: none is bound to the account on this client, the bound key is
+ * not the one registered on the ledger, or the key material is malformed.
+ */
+export class ConfidentialKeyError extends SimpleXRPLError {}
+
+/**
  * The requested account is not registered on the client.
  */
 export class AccountNotFoundError extends SimpleXRPLError {

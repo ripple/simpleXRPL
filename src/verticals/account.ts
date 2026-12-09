@@ -5,8 +5,13 @@ import type { AccountSet, DepositPreauth, Payment, SetRegularKey } from 'xrpl'
 import { toDrops } from '../amount/amount.js'
 import { listBatches } from '../batch/history.js'
 import type { BatchListParams, BatchListResult } from '../batch/types.js'
+import { generateConfidentialSeed } from '../confidential/keys.js'
+import type {
+  ConfidentialKeyCredentials,
+  ConfidentialKeyStore,
+} from '../confidential/keys.js'
 import type { SubmissionResult } from '../domain/index.js'
-import { SimpleXRPLError } from '../errors.js'
+import { ConfidentialKeyError, SimpleXRPLError } from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
 import { listAccountOffers } from '../reads/offers.js'
@@ -24,6 +29,9 @@ import type {
   AccountRetrieveResult,
   AccountSetParams,
   AccountWriteOptions,
+  BindConfidentialKeyParams,
+  BoundConfidentialKey,
+  CreateConfidentialKeyParams,
   DepositPreauthParams,
   SetRegularKeyParams,
 } from './account.types.js'
@@ -85,6 +93,61 @@ export class AccountVertical {
       publicKey: wallet.publicKey,
       privateKey: wallet.privateKey,
       seed: wallet.seed,
+    }
+  }
+
+  /**
+   * Generate a new confidential key for an account and bind it on this client
+   * so the account can use confidential token balances right away. Nothing is
+   * written to the ledger: the public key is registered by the account's
+   * first `token.convertToConfidential`, or by `token.issue` /
+   * `token.enableConfidential` when the account is an issuer.
+   *
+   * A confidential key is separate from the account's signing key and lives
+   * in this process whichever signer the account uses. Store the returned
+   * `seed` securely and pass it back at the next start (`confidentialKeys` at
+   * init, or `bindConfidentialKey`): it is the only thing that can spend or
+   * read the account's confidential balances, and a key registered on the
+   * ledger cannot be replaced.
+   *
+   * @param params - The account (default: the primary signer's account).
+   * @returns The account, the key's public half, and its seed.
+   * @throws {@link ConfidentialKeyError} if the account already has a key bound.
+   */
+  public createConfidentialKey(
+    params?: CreateConfidentialKeyParams,
+  ): ConfidentialKeyCredentials {
+    const account = readAccountAddress(this.host, params?.account)
+    const keys = confidentialKeysOf(this.host)
+    if (keys.get(account) !== undefined) {
+      throw new ConfidentialKeyError(
+        `Account ${account} already has a confidential key bound. A key ` +
+          'registered on the ledger cannot be replaced, so a second one is ' +
+          'not generated.',
+      )
+    }
+    const seed = generateConfidentialSeed()
+    return { account, publicKey: keys.bind(account, seed), seed }
+  }
+
+  /**
+   * Bind an existing confidential key to an account on this client, from the
+   * seed `createConfidentialKey` returned. The same as passing it in
+   * `confidentialKeys` at init. The account does not need a signer here: an
+   * auditor binds its key to read balances and never signs anything.
+   *
+   * @param params - The seed and the account (default: the primary signer's).
+   * @returns The account and the key's public half.
+   * @throws {@link ConfidentialKeyError} if the seed is invalid, or the account
+   *   already has a different key bound.
+   */
+  public bindConfidentialKey(
+    params: BindConfidentialKeyParams,
+  ): BoundConfidentialKey {
+    const account = readAccountAddress(this.host, params.account)
+    return {
+      account,
+      publicKey: confidentialKeysOf(this.host).bind(account, params.seed),
     }
   }
 
@@ -402,4 +465,19 @@ function resolveFlags(params: AccountSetParams): {
     }
   }
   return { setFlag, clearFlag }
+}
+
+/**
+ * The confidential key store of the client a vertical runs against.
+ *
+ * @param host - The client.
+ * @returns The store.
+ * @throws {@link ConfidentialKeyError} if the host holds no keys.
+ */
+function confidentialKeysOf(host: SubmissionHost): ConfidentialKeyStore {
+  const keys = host.confidentialKeys
+  if (keys === undefined) {
+    throw new ConfidentialKeyError('Confidential keys cannot be bound here.')
+  }
+  return keys
 }

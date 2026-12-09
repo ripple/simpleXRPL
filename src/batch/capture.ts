@@ -2,7 +2,11 @@ import type { TxResponse } from 'xrpl'
 
 import type { Account, SubmissionResult } from '../domain/index.js'
 import { IntentValidationError, SimpleXRPLError } from '../errors.js'
-import type { SubmissionHost, SubmitRequest } from '../pipeline/index.js'
+import type {
+  QueuedConfidentialOperation,
+  SubmissionHost,
+  SubmitRequest,
+} from '../pipeline/index.js'
 import {
   AccountVertical,
   Credential,
@@ -45,6 +49,9 @@ const BATCH_LEVEL_OPTIONS = [
  * The write methods that can go in a Batch, per vertical: each builds exactly
  * one transaction, and none returns a value read from the ledger's response.
  * {@link BatchBuilder} states the same lists as types.
+ *
+ * The confidential token methods are here too. Inside a Batch each is one
+ * transaction: none merges an inbox or locks a holder first.
  */
 const BATCHABLE = {
   xrp: ['transfer', 'buyOffer', 'sellOffer', 'cancelOffer'],
@@ -66,14 +73,31 @@ const BATCHABLE = {
     'destroy',
     'transfer',
     'clawback',
+    'enableConfidential',
+    'convertToConfidential',
+    'mergeInbox',
+    'confidentialTransfer',
+    'convertToPublic',
+    'confidentialClawback',
   ],
   credential: ['issue', 'accept', 'delete'],
   domain: ['setCredentials', 'delete'],
   account: ['set', 'setRegularKey', 'depositPreauth'],
 } as const
 
-/** The submission each queued operation resolves to, keyed by the operation. */
-type Captures = Map<BatchOperation, Promise<SubmitRequest>>
+/**
+ * What one queued operation captured: a transaction its write method built,
+ * or a confidential operation whose transaction the Batch builds itself.
+ */
+export type CapturedOperation =
+  | { readonly kind: 'transaction'; readonly request: SubmitRequest }
+  | {
+      readonly kind: 'confidential'
+      readonly queued: QueuedConfidentialOperation
+    }
+
+/** What each queued operation captured, keyed by the operation. */
+type Captures = Map<BatchOperation, Promise<CapturedOperation>>
 
 /** What one `batch.submit` call captures its operations with. */
 export interface BatchCapture {
@@ -81,13 +105,13 @@ export interface BatchCapture {
   readonly builder: BatchBuilder
 
   /**
-   * Resolve an operation this builder queued to the submission it captured.
-   * Each operation resolves once: it is one inner transaction of one Batch.
+   * Resolve an operation this builder queued to what it captured. Each
+   * operation resolves once: it is one inner transaction of one Batch.
    *
    * @throws {@link IntentValidationError} if the operation was not queued by
    * this builder, was already taken, or the write it queued was invalid.
    */
-  readonly take: (operation: BatchOperation) => Promise<SubmitRequest>
+  readonly take: (operation: BatchOperation) => Promise<CapturedOperation>
 }
 
 /** Runs a write against a capturing host and returns its queued operation. */
@@ -99,33 +123,48 @@ interface Queue {
 }
 
 /**
- * Reduce what a write captured to the single submission a Batch can carry.
+ * The per-submission options a captured operation carries.
+ *
+ * @param captured - What the write captured.
+ * @returns The options, by name.
+ */
+function optionsOf(
+  captured: CapturedOperation,
+): Partial<Record<(typeof BATCH_LEVEL_OPTIONS)[number], unknown>> {
+  return captured.kind === 'transaction'
+    ? captured.request
+    : (captured.queued.options ?? {})
+}
+
+/**
+ * Reduce what a write captured to the single operation a Batch can carry.
  *
  * @param label - The method that was called, for error messages.
- * @param requests - Every submission the method made.
- * @returns The one captured submission.
+ * @param captured - Everything the method captured.
+ * @returns The one captured operation.
  * @throws {@link IntentValidationError} if the method built no transaction or
  * several, or set an option that only applies to a whole submission.
  */
-function singleRequest(
+function singleCaptured(
   label: string,
-  requests: readonly SubmitRequest[],
-): SubmitRequest {
-  if (requests.length !== 1) {
+  captured: readonly CapturedOperation[],
+): CapturedOperation {
+  if (captured.length !== 1) {
     throw new IntentValidationError(
-      `${label} built ${requests.length} transactions; a batched operation must build exactly one.`,
+      `${label} built ${captured.length} transactions; a batched operation must build exactly one.`,
     )
   }
-  const request = requests[0]
+  const [only] = captured
+  const options = optionsOf(only)
   for (const option of BATCH_LEVEL_OPTIONS) {
-    if (request[option] !== undefined) {
+    if (options[option] !== undefined) {
       throw new IntentValidationError(
         `${label}: the \`${option}\` option cannot be set on a batched operation. ` +
           'Only `from` applies to a single operation; the rest belong to the Batch.',
       )
     }
   }
-  return request
+  return only
 }
 
 /**
@@ -134,16 +173,17 @@ function singleRequest(
  *
  * @param host - The client the writes would otherwise submit through.
  * @param from - The Batch's submitting account, the default for every operation.
- * @param requests - Receives each captured submission.
+ * @param captured - Receives everything the write captures.
  * @returns The capturing host.
  */
 function capturingHost(
   host: SubmissionHost,
   from: Account,
-  requests: SubmitRequest[],
+  captured: CapturedOperation[],
 ): SubmissionHost {
   return {
     ledger: host.ledger,
+    confidentialKeys: host.confidentialKeys,
     resolveAccount(selector): Account {
       return selector === undefined ? from : host.resolveAccount(selector)
     },
@@ -152,7 +192,11 @@ function capturingHost(
     },
     primaryAddress: () => from.address,
     capture(request): SubmissionResult {
-      requests.push(request)
+      captured.push({ kind: 'transaction', request })
+      return CAPTURED_RESULT
+    },
+    captureConfidential(queued): SubmissionResult {
+      captured.push({ kind: 'confidential', queued })
       return CAPTURED_RESULT
     },
   }
@@ -173,10 +217,10 @@ function queueOn(
   captures: Captures,
 ): Queue {
   return (label, run) => {
-    const requests: SubmitRequest[] = []
+    const seen: CapturedOperation[] = []
     const captured = Promise.resolve()
-      .then(async () => run(capturingHost(host, from, requests)))
-      .then(() => singleRequest(label, requests))
+      .then(async () => run(capturingHost(host, from, seen)))
+      .then(() => singleCaptured(label, seen))
     // The operation is only awaited once the whole array is submitted. Mark the
     // rejection handled until then, so an invalid operation surfaces from
     // `batch.submit` rather than as an unhandled rejection.
@@ -251,7 +295,7 @@ export function captureBatch(
   }
   return {
     builder: Object.freeze(builder),
-    async take(operation): Promise<SubmitRequest> {
+    async take(operation): Promise<CapturedOperation> {
       const captured = captures.get(operation)
       if (captured === undefined) {
         throw new IntentValidationError(

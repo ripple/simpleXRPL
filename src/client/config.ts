@@ -23,6 +23,14 @@ export interface SimpleXRPLConfig {
   readonly primarySigner?: Custodian
 
   /**
+   * Confidential key seeds by account r-address, for accounts that use
+   * confidential token balances. A confidential key is separate from the
+   * account's signing key, and is held in this process whichever signer the
+   * account uses. Generate one with `account.createConfidentialKey`.
+   */
+  readonly confidentialKeys?: Readonly<Record<string, string>>
+
+  /**
    * Ledger connection used for reads, autofill, and Local/raw submission.
    * Defaults to an `XrplLedger` built from `xrpldUrl`; inject a fake in tests.
    */

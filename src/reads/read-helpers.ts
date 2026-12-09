@@ -1,4 +1,5 @@
 import BigNumber from 'bignumber.js'
+import { ConnectionError } from 'xrpl'
 
 import { SimpleXRPLError } from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
@@ -88,6 +89,7 @@ interface LedgerEntryResponse<T> {
  * @param host - The client the read runs against.
  * @param request - The `ledger_entry` parameters (minus `command`/`ledger_index`).
  * @returns The node, or `undefined` if it does not exist.
+ * @throws If the ledger connection is lost or times out.
  */
 export async function ledgerEntryNode<T>(
   host: SubmissionHost,
@@ -100,7 +102,11 @@ export async function ledgerEntryNode<T>(
       ...request,
     })
     return response.result.node
-  } catch {
+  } catch (error) {
+    // A lost or timed-out connection says nothing about the entry.
+    if (error instanceof ConnectionError) {
+      throw error
+    }
     return undefined
   }
 }

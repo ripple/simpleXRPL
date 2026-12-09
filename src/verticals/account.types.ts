@@ -16,6 +16,36 @@ export interface AccountCredentials {
   readonly seed: string
 }
 
+/** Parameters for `Account.createConfidentialKey`. */
+export interface CreateConfidentialKeyParams {
+  /**
+   * The account the new key is for.
+   *
+   * @defaultValue The primary signer's account.
+   */
+  readonly account?: string
+}
+
+/** Parameters for `Account.bindConfidentialKey`. */
+export interface BindConfidentialKeyParams {
+  /** The confidential key's seed, as returned by `createConfidentialKey`. */
+  readonly seed: string
+  /**
+   * The account the key belongs to.
+   *
+   * @defaultValue The primary signer's account.
+   */
+  readonly account?: string
+}
+
+/** The outcome of `Account.bindConfidentialKey`. */
+export interface BoundConfidentialKey {
+  /** The account the key is bound to. */
+  readonly account: string
+  /** The key's public half (33 bytes, hex), as registered on the ledger. */
+  readonly publicKey: string
+}
+
 /** Parameters for `Account.fund` (testnet/devnet faucet funding). */
 export interface AccountFundParams {
   /** The r-address to fund (typically from `Account.create`). */

@@ -62,6 +62,12 @@ export type BatchView<Vertical, Methods extends keyof Vertical> = {
  * `iou.lock`, `account.activate`) and ones that return a ledger-assigned id
  * (`token.issue`, `domain.create`) are not.
  *
+ * The confidential token methods are one transaction each here: none merges
+ * an inbox or locks a holder first, so queue `token.mergeInbox` or
+ * `token.lock` ahead of the operation that needs it. Their proofs are built
+ * when the Batch is assembled, each against the balance the operations before
+ * it leave behind, so a merge and a send can share a Batch.
+ *
  * `from` is the only option a batched operation accepts; it defaults to the
  * Batch's own `from`. Fees, dry-runs and idempotency belong to the Batch.
  *
@@ -98,6 +104,12 @@ export interface BatchBuilder {
     | 'destroy'
     | 'transfer'
     | 'clawback'
+    | 'enableConfidential'
+    | 'convertToConfidential'
+    | 'mergeInbox'
+    | 'confidentialTransfer'
+    | 'convertToPublic'
+    | 'confidentialClawback'
   >
 
   /** Batchable `client.credential` writes. */
