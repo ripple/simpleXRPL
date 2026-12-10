@@ -18,7 +18,11 @@ import {
   NATIVE_XRPL_TRANSACTORS,
   txToOperation,
 } from '../../../src/custodians/ripple/mapping/xrpl-operations.js'
-import { SignerCapabilityError } from '../../../src/errors.js'
+import type { BoundPartyRef, PartyRef } from '../../../src/domain/index.js'
+import {
+  IntentValidationError,
+  SignerCapabilityError,
+} from '../../../src/errors.js'
 
 const MPT_ID = '00000001ABCDEF0123456789ABCDEF0123456789ABCDEF01'
 
@@ -577,6 +581,213 @@ describe('txToOperation', () => {
       expect(() => txToOperation({ ...base, Flags: 8388608 })).toThrow(
         /tfClearDeepFreeze/u,
       )
+    })
+  })
+})
+
+describe('txToOperation with party references', () => {
+  /**
+   * A reference bound to the address a transaction field carries.
+   *
+   * @param ref - The Custody reference.
+   * @param address - The address it was resolved to.
+   * @returns The bound reference.
+   */
+  function bound(ref: PartyRef, address: string): BoundPartyRef {
+    return { ref, address }
+  }
+  const ENDPOINT_REF = { endpointId: 'endpoint-1' }
+  const ACCOUNT_REF = { accountId: 'account-1' }
+  const ENDPOINT_DESTINATION = { endpointId: 'endpoint-1', type: 'Endpoint' }
+  const ACCOUNT_DESTINATION = { accountId: 'account-1', type: 'Account' }
+
+  it('names an endpoint as a Payment destination, keeping the tag', () => {
+    const tx: Payment = {
+      TransactionType: 'Payment',
+      Account: 'rSender',
+      Destination: 'rDest',
+      DestinationTag: 4242,
+      Amount: '1000',
+    }
+
+    expect(
+      txToOperation(tx, { Destination: bound(ENDPOINT_REF, 'rDest') }),
+    ).toEqual({
+      type: 'Payment',
+      destination: ENDPOINT_DESTINATION,
+      amount: '1000',
+      destinationTag: 4242,
+    })
+  })
+
+  it('names an account as an MPT Payment destination', () => {
+    const tx: Payment = {
+      TransactionType: 'Payment',
+      Account: 'rSender',
+      Destination: 'rDest',
+      Amount: { mpt_issuance_id: MPT_ID, value: '5' },
+    }
+
+    expect(
+      txToOperation(tx, { Destination: bound(ACCOUNT_REF, 'rDest') }),
+    ).toMatchObject({
+      type: 'Payment',
+      destination: ACCOUNT_DESTINATION,
+      amount: '5',
+    })
+  })
+
+  it('names the holder of an MPT Clawback', () => {
+    const tx: Clawback = {
+      TransactionType: 'Clawback',
+      Account: 'rIssuer',
+      Amount: { mpt_issuance_id: MPT_ID, value: '5' },
+      Holder: 'rHolder',
+    }
+
+    expect(
+      txToOperation(tx, { Holder: bound(ENDPOINT_REF, 'rHolder') }),
+    ).toMatchObject({
+      type: 'Clawback',
+      holder: ENDPOINT_DESTINATION,
+    })
+  })
+
+  it('names the holder of an issued-currency Clawback', () => {
+    const tx: Clawback = {
+      TransactionType: 'Clawback',
+      Account: 'rIssuer',
+      Amount: { currency: 'USD', issuer: 'rHolder', value: '5' },
+    }
+
+    expect(
+      txToOperation(tx, { Holder: bound(ACCOUNT_REF, 'rHolder') }),
+    ).toMatchObject({
+      type: 'Clawback',
+      holder: ACCOUNT_DESTINATION,
+    })
+  })
+
+  it('names the holder of an MPTokenAuthorize', () => {
+    const tx: MPTokenAuthorize = {
+      TransactionType: 'MPTokenAuthorize',
+      Account: 'rIssuer',
+      MPTokenIssuanceID: MPT_ID,
+      Holder: 'rHolder',
+    }
+
+    expect(
+      txToOperation(tx, { Holder: bound(ACCOUNT_REF, 'rHolder') }),
+    ).toMatchObject({
+      type: 'MPTokenAuthorize',
+      holder: ACCOUNT_DESTINATION,
+    })
+  })
+
+  it('names the holder of an MPTokenIssuanceSet', () => {
+    const tx: MPTokenIssuanceSet = {
+      TransactionType: 'MPTokenIssuanceSet',
+      Account: 'rIssuer',
+      MPTokenIssuanceID: MPT_ID,
+      Holder: 'rHolder',
+      Flags: 1,
+    }
+
+    expect(
+      txToOperation(tx, { Holder: bound(ENDPOINT_REF, 'rHolder') }),
+    ).toMatchObject({
+      type: 'MPTokenIssuanceSet',
+      holder: ENDPOINT_DESTINATION,
+    })
+  })
+
+  it('names each side of a DepositPreauth by its own reference', () => {
+    const authorize: DepositPreauth = {
+      TransactionType: 'DepositPreauth',
+      Account: 'rOwner',
+      Authorize: 'rOther',
+    }
+    const unauthorize: DepositPreauth = {
+      TransactionType: 'DepositPreauth',
+      Account: 'rOwner',
+      Unauthorize: 'rOther',
+    }
+
+    expect(
+      txToOperation(authorize, { Authorize: bound(ENDPOINT_REF, 'rOther') }),
+    ).toEqual({
+      type: 'DepositPreauth',
+      authorize: ENDPOINT_DESTINATION,
+      unauthorize: undefined,
+    })
+    expect(
+      txToOperation(unauthorize, { Unauthorize: bound(ACCOUNT_REF, 'rOther') }),
+    ).toEqual({
+      type: 'DepositPreauth',
+      authorize: undefined,
+      unauthorize: ACCOUNT_DESTINATION,
+    })
+  })
+
+  it('names the owner of an EscrowFinish', () => {
+    const tx: EscrowFinish = {
+      TransactionType: 'EscrowFinish',
+      Account: 'rFinisher',
+      Owner: 'rOwner',
+      OfferSequence: 7,
+    }
+
+    expect(
+      txToOperation(tx, { Owner: bound(ACCOUNT_REF, 'rOwner') }),
+    ).toMatchObject({
+      type: 'EscrowFinish',
+      owner: ACCOUNT_DESTINATION,
+    })
+  })
+
+  it('ignores a reference for a field the transaction does not use', () => {
+    const tx: Payment = {
+      TransactionType: 'Payment',
+      Account: 'rSender',
+      Destination: 'rDest',
+      Amount: '1000',
+    }
+
+    expect(
+      txToOperation(tx, { Holder: bound(ENDPOINT_REF, 'rHolder') }),
+    ).toMatchObject({
+      destination: { address: 'rDest', type: 'Address' },
+    })
+  })
+
+  it('refuses a reference that was resolved to another address', () => {
+    const tx: Payment = {
+      TransactionType: 'Payment',
+      Account: 'rSender',
+      Destination: 'rDest',
+      Amount: '1000',
+    }
+
+    // The intent would name the endpoint while the transaction names rDest.
+    expect(() =>
+      txToOperation(tx, { Destination: bound(ENDPOINT_REF, 'rElsewhere') }),
+    ).toThrow(IntentValidationError)
+  })
+
+  it('refuses a reference filed under the other side of a DepositPreauth', () => {
+    const tx: DepositPreauth = {
+      TransactionType: 'DepositPreauth',
+      Account: 'rOwner',
+      Authorize: 'rOther',
+    }
+
+    // Under `Unauthorize` it meets no address and is not sent.
+    expect(
+      txToOperation(tx, { Unauthorize: bound(ENDPOINT_REF, 'rOther') }),
+    ).toEqual({
+      type: 'DepositPreauth',
+      authorize: { address: 'rOther', type: 'Address' },
+      unauthorize: undefined,
     })
   })
 })

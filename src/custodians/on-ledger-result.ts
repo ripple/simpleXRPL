@@ -87,7 +87,7 @@ export interface AssertOnLedgerSuccessOptions {
  * a readable result, then gates on that result. It never treats an unreadable
  * or not-yet-found transaction as success.
  *
- * - **tesSUCCESS** — returns.
+ * - **tesSUCCESS** — returns the validated response.
  * - **Any other engine result** (`tec*`, `tem*`, `tef*`, …) — throws
  *   {@link XrpldSubmitError}. The transaction is on-ledger and terminal, so a
  *   retry is a genuinely new attempt and needs a fresh idempotency key.
@@ -96,12 +96,13 @@ export interface AssertOnLedgerSuccessOptions {
  *   transaction may still confirm, so a retry must re-drive the *same* key.
  *
  * @param options - The ledger, the transaction hash, and the resume context.
+ * @returns The validated transaction, as the ledger returned it.
  * @throws {@link XrpldSubmitError} on a non-`tesSUCCESS` engine result.
  * @throws {@link IntentPendingError} if the result stays indeterminate.
  */
 export async function assertOnLedgerSuccess(
   options: AssertOnLedgerSuccessOptions,
-): Promise<void> {
+): Promise<TxResponse> {
   const { ledger, txHash, custodian, intentId } = options
   const deadline = Date.now() + CONFIRM_TIMEOUT_MS
 
@@ -125,7 +126,7 @@ export async function assertOnLedgerSuccess(
       // Only decide once the result is actually readable; a validated response
       // whose metadata has not materialized yet keeps polling.
       if (engineResult === TES_SUCCESS) {
-        return
+        return response
       }
       if (engineResult !== undefined) {
         throw new XrpldSubmitError(engineResult, response)

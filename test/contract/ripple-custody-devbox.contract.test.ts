@@ -6,6 +6,7 @@ import type {
 } from '../../src/index.js'
 
 import { contractSuite } from './helpers/contract-gate.js'
+import { ensureEndpoint } from './helpers/custody-endpoints.js'
 
 /**
  * Contract tests against a pre-release Ripple Custody build: the features no
@@ -59,6 +60,7 @@ const describeDevbox = contractSuite(
 )
 
 describeDevbox('Ripple Custody Batch (contract)', () => {
+  let custody: RippleCustody
   let client: SimpleXRPLClient
 
   /** The hash of every Batch the primary submits here, oldest first. */
@@ -90,7 +92,7 @@ describeDevbox('Ripple Custody Batch (contract)', () => {
   }
 
   beforeAll(async () => {
-    const custody = await RippleCustody.fromEnv({
+    custody = await RippleCustody.fromEnv({
       primary: PRIMARY,
       env: devboxEnv(),
       // A Custody account co-signs through a sign-manifest intent.
@@ -145,6 +147,57 @@ describeDevbox('Ripple Custody Batch (contract)', () => {
         [PRIMARY, 'tesSUCCESS'],
         [RECIPIENT, 'tesSUCCESS'],
       ])
+      await expectReadBack(result)
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'keeps Custody references on a co-signed Batch’s inner payments',
+    async () => {
+      const accounts = await custody.listAccounts()
+      const primary = accounts.find((account) => account.address === PRIMARY)
+      const recipient = accounts.find(
+        (account) => account.address === RECIPIENT,
+      )
+      const endpointId = await ensureEndpoint(custody, {
+        alias: 'simplexrpl-contract-endpoint',
+        address: RECIPIENT,
+        ledgerId: recipient?.ledgerId ?? '',
+      })
+      const accountId =
+        typeof primary?.custodianRef === 'string' ? primary.custodianRef : ''
+
+      // Each account signs the Batch over the addresses the SDK resolved the
+      // references to, so a success also shows Custody resolved them alike.
+      const result = await client.batch.submit('allOrNothing', (op) => [
+        op.xrp.transfer({ to: { endpointId }, amount: '0.02' }),
+        op.xrp.transfer(
+          { to: { accountId }, amount: '0.01' },
+          { from: RECIPIENT },
+        ),
+      ])
+
+      expect(result.intent.status).toBe('success')
+      expect(
+        result.intent.steps.map((step) => [step.account, step.result]),
+      ).toEqual([
+        [PRIMARY, 'tesSUCCESS'],
+        [RECIPIENT, 'tesSUCCESS'],
+      ])
+      const intent = await custody.api.call('getIntent', {
+        path: { domainId: custody.domainId, intentId: result.intentId ?? '' },
+      })
+      expect(intent.data.details.payload).toMatchObject({
+        parameters: {
+          operation: {
+            entries: [
+              { operation: { destination: { type: 'Endpoint', endpointId } } },
+              { operation: { destination: { type: 'Account', accountId } } },
+            ],
+          },
+        },
+      })
       await expectReadBack(result)
     },
     LIVE_TIMEOUT_MS,

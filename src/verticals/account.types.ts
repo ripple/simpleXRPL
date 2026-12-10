@@ -1,4 +1,9 @@
-import type { AccountSelector, FeeIntent } from '../domain/index.js'
+import type {
+  AccountSelector,
+  FeeIntent,
+  Party,
+  ReadAccount,
+} from '../domain/index.js'
 
 /**
  * The locally-generated credentials returned by `Account.create`. Nothing is
@@ -23,7 +28,7 @@ export interface CreateConfidentialKeyParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Parameters for `Account.bindConfidentialKey`. */
@@ -35,7 +40,7 @@ export interface BindConfidentialKeyParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** The outcome of `Account.bindConfidentialKey`. */
@@ -149,16 +154,24 @@ export interface AccountSetParams {
 
 /** Parameters for `Account.setRegularKey`. */
 export interface SetRegularKeyParams {
-  /** The regular key r-address to set; omit to remove the current key. */
-  readonly regularKey?: string
+  /**
+   * The regular key to set, as an r-address or a Ripple Custody account or
+   * endpoint by id (`{ accountId }` / `{ endpointId }`); omit to remove the
+   * current key. An endpoint that carries a destination tag is refused: the
+   * tag marks an address many parties share.
+   */
+  readonly regularKey?: Party
 }
 
 /** Parameters for `Account.depositPreauth`. */
 export interface DepositPreauthParams {
-  /** An r-address to preauthorize for deposits. */
-  readonly authorize?: string
-  /** An r-address to remove preauthorization from. */
-  readonly unauthorize?: string
+  /**
+   * The account to preauthorize for deposits: an r-address, or a Ripple
+   * Custody account or endpoint by id (`{ accountId }` / `{ endpointId }`).
+   */
+  readonly authorize?: Party
+  /** The account to remove preauthorization from, given the same way. */
+  readonly unauthorize?: Party
 }
 
 /** Parameters for {@link AccountVertical.retrieve}. */
@@ -168,7 +181,7 @@ export interface AccountRetrieveParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** A shaped account snapshot (from `account_info`). */
@@ -198,5 +211,5 @@ export interface AccountListOffersParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }

@@ -3,6 +3,7 @@ import type { CredentialAccept, CredentialCreate, CredentialDelete } from 'xrpl'
 import type { SubmissionResult } from '../domain/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
+import { resolveOptionalParty, resolveParty } from '../pipeline/party.js'
 
 import { listCredentials, retrieveCredential } from './credential.reads.js'
 import type {
@@ -63,16 +64,27 @@ export class Credential {
    * @param params - Destination, credential type, and optional expiration/URI.
    * @param options - Source account (the issuer) and fee override.
    * @returns The result, echoing the destination and credential type.
+   * @throws {@link SignerCapabilityError} if `destination` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async issue(
     params: CredentialIssueParams,
     options?: CredentialWriteOptions,
   ): Promise<SubmissionResult<{ destination: string; credType: string }>> {
     const account = this.host.resolveAccount(options?.from)
+    // Credential transactions take addresses only, on every signer: a
+    // custodian reference is resolved here and not sent on.
+    const destination = await resolveParty(
+      account,
+      params.destination,
+      'destination',
+    )
     const tx: CredentialCreate = {
       TransactionType: 'CredentialCreate',
       Account: account.address,
-      Subject: params.destination,
+      Subject: destination.address,
       CredentialType: toHex(params.credType),
     }
     if (params.expiration !== undefined) {
@@ -89,7 +101,7 @@ export class Credential {
       idempotencyKey: options?.idempotencyKey,
     })
     return withIntent(result, {
-      destination: params.destination,
+      destination: destination.address,
       credType: params.credType,
     })
   }
@@ -100,16 +112,21 @@ export class Credential {
    * @param params - Credential type and issuer.
    * @param options - Source account (the holder) and fee override.
    * @returns The result, echoing the issuer and credential type.
+   * @throws {@link SignerCapabilityError} if `issuer` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async accept(
     params: CredentialAcceptParams,
     options?: CredentialWriteOptions,
   ): Promise<SubmissionResult<{ issuer: string; credType: string }>> {
     const account = this.host.resolveAccount(options?.from)
+    const issuer = await resolveParty(account, params.issuer, 'issuer')
     const tx: CredentialAccept = {
       TransactionType: 'CredentialAccept',
       Account: account.address,
-      Issuer: params.issuer,
+      Issuer: issuer.address,
       CredentialType: toHex(params.credType),
     }
     const result = await submitTransaction(this.host, {
@@ -120,7 +137,7 @@ export class Credential {
       idempotencyKey: options?.idempotencyKey,
     })
     return withIntent(result, {
-      issuer: params.issuer,
+      issuer: issuer.address,
       credType: params.credType,
     })
   }
@@ -131,6 +148,10 @@ export class Credential {
    * @param params - Credential type, plus the counterparty (holder or issuer).
    * @param options - Source account and fee override.
    * @returns The result, echoing the credential type.
+   * @throws {@link SignerCapabilityError} if `holder` or `issuer` is a Ripple
+   * Custody reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async delete(
     params: CredentialDeleteParams,
@@ -142,11 +163,13 @@ export class Credential {
       Account: account.address,
       CredentialType: toHex(params.credType),
     }
-    if (params.holder !== undefined) {
-      tx.Subject = params.holder
+    const holder = await resolveOptionalParty(account, params.holder, 'holder')
+    const issuer = await resolveOptionalParty(account, params.issuer, 'issuer')
+    if (holder !== undefined) {
+      tx.Subject = holder.address
     }
-    if (params.issuer !== undefined) {
-      tx.Issuer = params.issuer
+    if (issuer !== undefined) {
+      tx.Issuer = issuer.address
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,

@@ -1,7 +1,12 @@
 import type { MPTokenMetadata } from 'xrpl'
 
 import type { Amount } from '../amount/index.js'
-import type { AccountSelector, FeeIntent } from '../domain/index.js'
+import type {
+  AccountSelector,
+  FeeIntent,
+  Party,
+  ReadAccount,
+} from '../domain/index.js'
 
 import type { ConfidentialBalanceCiphertexts } from './token.confidential.types.js'
 
@@ -164,16 +169,22 @@ export interface TokenAuthorizeParams {
 export interface TokenHolderParams {
   /** The MPT issuance id. */
   readonly mptIssuanceId: string
-  /** The holder to grant or revoke. */
-  readonly holder: string
+  /**
+   * The holder to grant or revoke: an r-address, or a Ripple Custody account
+   * or endpoint by id (`{ accountId }` / `{ endpointId }`).
+   */
+  readonly holder: Party
 }
 
 /** Parameters for `Token.lock` / `Token.unlock`. */
 export interface TokenLockParams {
   /** The MPT issuance id. */
   readonly mptIssuanceId: string
-  /** A specific holder to (un)lock; omit to affect the whole issuance. */
-  readonly holder?: string
+  /**
+   * A specific holder to (un)lock, as an r-address or a Ripple Custody
+   * account or endpoint by id; omit to affect the whole issuance.
+   */
+  readonly holder?: Party
 }
 
 /** Parameters for `Token.destroy`. */
@@ -184,16 +195,28 @@ export interface TokenDestroyParams {
 
 /** Parameters for `Token.transfer`. */
 export interface TokenTransferParams {
-  /** Destination r-address. */
-  readonly to: string
+  /**
+   * The recipient: an r-address, or a Ripple Custody account or endpoint by
+   * id (`{ accountId }` / `{ endpointId }`), which only a Ripple Custody
+   * source account can resolve.
+   */
+  readonly to: Party
   /** The MPT amount to send (its asset must be an MPT). */
   readonly amount: Amount
+  /**
+   * Destination tag for the payment. A Ripple Custody endpoint's own tag is
+   * applied when this is left out; a different value here is refused.
+   */
+  readonly destinationTag?: number
 }
 
 /** Parameters for `Token.clawback`. */
 export interface TokenClawbackParams {
-  /** The holder whose balance is reclaimed to the issuer. */
-  readonly holder: string
+  /**
+   * The holder whose balance is reclaimed to the issuer: an r-address, or a
+   * Ripple Custody account or endpoint by id.
+   */
+  readonly holder: Party
   /** The MPT amount to claw back (its asset must be an MPT). */
   readonly amount: Amount
 }
@@ -306,7 +329,7 @@ export interface TokenListParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Result of {@link Token.list}: `tokens[i]` corresponds to `data[i]`. */

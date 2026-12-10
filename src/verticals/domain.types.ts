@@ -1,4 +1,9 @@
-import type { AccountSelector, FeeIntent } from '../domain/index.js'
+import type {
+  AccountSelector,
+  FeeIntent,
+  Party,
+  ReadAccount,
+} from '../domain/index.js'
 
 /** Per-call options shared by the domain operations. */
 export interface DomainWriteOptions {
@@ -32,10 +37,25 @@ export interface AcceptedCredential {
   readonly credType: string
 }
 
+/**
+ * A credential for a permissioned domain to accept, as a write takes it. The
+ * issuer may be named by a Ripple Custody id; a read always reports the
+ * address (see {@link AcceptedCredential}).
+ */
+export interface AcceptedCredentialInput {
+  /**
+   * The issuer: an r-address, or a Ripple Custody account or endpoint by id
+   * (`{ accountId }` / `{ endpointId }`).
+   */
+  readonly issuer: Party
+  /** The credential type (plain string; hex-encoded on the ledger). */
+  readonly credType: string
+}
+
 /** Parameters for `Domain.create` (a new permissioned domain). */
 export interface DomainCreateParams {
   /** The credentials the domain accepts (at least one). */
-  readonly credList: readonly AcceptedCredential[]
+  readonly credList: readonly AcceptedCredentialInput[]
 }
 
 /** Parameters for `Domain.setCredentials` (update an existing domain). */
@@ -43,7 +63,7 @@ export interface DomainSetCredentialsParams {
   /** The domain to update. */
   readonly domain: string
   /** The credentials the domain accepts (at least one). */
-  readonly credList: readonly AcceptedCredential[]
+  readonly credList: readonly AcceptedCredentialInput[]
 }
 
 /** Parameters for `Domain.delete`. */
@@ -89,7 +109,7 @@ export interface DomainListParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Result of {@link Domain.list}: `domains[i]` corresponds to `data[i]`. */

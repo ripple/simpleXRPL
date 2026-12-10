@@ -732,3 +732,16 @@ export class BatchOutcomeUnknownError extends SimpleXRPLError {
     this.innerHashes = details.innerHashes
   }
 }
+
+/**
+ * A transaction is validated on the ledger, but with a different party than
+ * the one its Ripple Custody reference (`{ accountId }` or `{ endpointId }`)
+ * resolved to when the write was called. Custody resolves a reference itself
+ * when it builds the transaction, so the two can differ if the account or
+ * endpoint was changed in between, or if the idempotency key was used before
+ * for a different party and resolved to that earlier transaction.
+ *
+ * The transaction is on the ledger, and the message gives its hash: do not
+ * submit it again. Read it to see where it went.
+ */
+export class PartyMismatchError extends SimpleXRPLError {}

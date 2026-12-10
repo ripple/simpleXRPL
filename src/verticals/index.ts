@@ -93,6 +93,7 @@ export type {
 export { Domain } from './domain.js'
 export type {
   AcceptedCredential,
+  AcceptedCredentialInput,
   DomainCreateParams,
   DomainDeleteParams,
   DomainData,

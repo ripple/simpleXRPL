@@ -11,9 +11,14 @@ import type {
   ConfidentialKeyStore,
 } from '../confidential/keys.js'
 import type { SubmissionResult } from '../domain/index.js'
-import { ConfidentialKeyError, SimpleXRPLError } from '../errors.js'
+import {
+  ConfidentialKeyError,
+  IntentValidationError,
+  SimpleXRPLError,
+} from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
+import { partyRefsOf, resolveOptionalParty } from '../pipeline/party.js'
 import { listAccountOffers } from '../reads/offers.js'
 import type { ListOffersResult } from '../reads/offers.js'
 import { readAccountAddress } from '../reads/read-helpers.js'
@@ -357,6 +362,10 @@ export class AccountVertical {
    * @param params - The regular key to set; omit to remove it.
    * @param options - Source account and fee override.
    * @returns The submission result.
+   * @throws {@link SignerCapabilityError} if `regularKey` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist, or is an endpoint that carries a destination tag.
    */
   public async setRegularKey(
     params: SetRegularKeyParams = {},
@@ -367,8 +376,25 @@ export class AccountVertical {
       TransactionType: 'SetRegularKey',
       Account: account.address,
     }
-    if (params.regularKey !== undefined) {
-      tx.RegularKey = params.regularKey
+    // No custodian operation names a regular key by reference: it is
+    // resolved to the address the transaction takes.
+    const regularKey = await resolveOptionalParty(
+      account,
+      params.regularKey,
+      'regularKey',
+    )
+    if (regularKey?.destinationTag !== undefined) {
+      // A tag marks an address many parties share (an exchange's deposit
+      // address, say): its key holder is not who the endpoint stands for.
+      throw new IntentValidationError(
+        '`regularKey` names a Ripple Custody endpoint with a destination ' +
+          `tag (${regularKey.destinationTag}), which marks a shared address: ` +
+          'its key would be able to sign for this account. Pass the address ' +
+          'itself if that is intended.',
+      )
+    }
+    if (regularKey !== undefined) {
+      tx.RegularKey = regularKey.address
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,
@@ -386,6 +412,13 @@ export class AccountVertical {
    * @param params - The account to authorize or unauthorize.
    * @param options - Source account and fee override.
    * @returns The submission result.
+   * @throws {@link SignerCapabilityError} if `authorize` or `unauthorize` is a
+   * Ripple Custody reference and the source account is not a Ripple Custody
+   * account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async depositPreauth(
     params: DepositPreauthParams,
@@ -396,11 +429,21 @@ export class AccountVertical {
       TransactionType: 'DepositPreauth',
       Account: account.address,
     }
-    if (params.authorize !== undefined) {
-      tx.Authorize = params.authorize
+    const authorize = await resolveOptionalParty(
+      account,
+      params.authorize,
+      'authorize',
+    )
+    const unauthorize = await resolveOptionalParty(
+      account,
+      params.unauthorize,
+      'unauthorize',
+    )
+    if (authorize !== undefined) {
+      tx.Authorize = authorize.address
     }
-    if (params.unauthorize !== undefined) {
-      tx.Unauthorize = params.unauthorize
+    if (unauthorize !== undefined) {
+      tx.Unauthorize = unauthorize.address
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,
@@ -408,6 +451,10 @@ export class AccountVertical {
       fee: options?.fee,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
+      partyRefs: partyRefsOf({
+        Authorize: authorize,
+        Unauthorize: unauthorize,
+      }),
     })
     return withIntent(result, undefined)
   }

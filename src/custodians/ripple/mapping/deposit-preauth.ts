@@ -1,5 +1,6 @@
 import type { DepositPreauth } from 'xrpl'
 
+import type { PartyRefs } from '../../../domain/index.js'
 import type { components } from '../../../generated/custody.js'
 
 import { toDestination } from './destination.js'
@@ -12,10 +13,12 @@ import { unsupported } from './unsupported.js'
  * slot.
  *
  * @param tx - The `DepositPreauth` transaction.
+ * @param refs - The Custody references its addresses were resolved from.
  * @returns The Custody `DepositPreauth` operation.
  */
 export function mapDepositPreauth(
   tx: DepositPreauth,
+  refs?: PartyRefs,
 ): components['schemas']['Core_XrplOperation_DepositPreauth'] {
   if (tx.AuthorizeCredentials !== undefined) {
     unsupported('DepositPreauth', 'AuthorizeCredentials')
@@ -26,8 +29,12 @@ export function mapDepositPreauth(
   return {
     type: 'DepositPreauth',
     authorize:
-      tx.Authorize === undefined ? undefined : toDestination(tx.Authorize),
+      tx.Authorize === undefined
+        ? undefined
+        : toDestination(tx.Authorize, refs?.Authorize),
     unauthorize:
-      tx.Unauthorize === undefined ? undefined : toDestination(tx.Unauthorize),
+      tx.Unauthorize === undefined
+        ? undefined
+        : toDestination(tx.Unauthorize, refs?.Unauthorize),
   }
 }

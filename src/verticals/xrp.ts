@@ -3,10 +3,16 @@ import type { OfferCancel, Payment } from 'xrpl'
 import type {
   AccountSelector,
   FeeIntent,
+  Party,
   SubmissionResult,
 } from '../domain/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
+import {
+  partyRefsOf,
+  resolveParty,
+  settleDestinationTag,
+} from '../pipeline/party.js'
 
 import {
   buildOfferCreate,
@@ -17,11 +23,21 @@ import type { IOUOrderType } from './iou.types.js'
 
 /** Parameters for {@link XRP.transfer}. */
 export interface XrpTransferParams {
-  /** Destination r-address. */
-  readonly to: string
+  /**
+   * The recipient: an r-address, or a Ripple Custody account or endpoint by
+   * id (`{ accountId }` / `{ endpointId }`), which only a Ripple Custody
+   * source account can resolve.
+   */
+  readonly to: Party
 
   /** Amount to send, as a decimal string in XRP (e.g. `'10'`, `'0.25'`). */
   readonly amount: string
+
+  /**
+   * Destination tag for the payment. A Ripple Custody endpoint's own tag is
+   * applied when this is left out; a different value here is refused.
+   */
+  readonly destinationTag?: number
 }
 
 /** Per-call options for {@link XRP.transfer}. */
@@ -160,21 +176,33 @@ export class XRP {
   /**
    * Send XRP from one account to another (a `Payment`).
    *
-   * @param params - Destination and amount (XRP).
+   * @param params - Destination, amount (XRP) and optional destination tag.
    * @param options - Source account, fee override, and quarantine auto-release
    * (see {@link XrpTransferOptions}).
-   * @returns The submission result, with `{ to, amount }` as the intent output.
+   * @returns The submission result, with `{ to, amount }` as the intent
+   * output; `to` is the address the payment went to.
+   * @throws {@link SignerCapabilityError} if `to` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if the reference does not exist, or
+   * `destinationTag` contradicts an endpoint's own.
+   * @throws {@link PartyMismatchError} if the payment landed on another party
+   * than the reference resolved to.
    */
   public async transfer(
     params: XrpTransferParams,
     options?: XrpTransferOptions,
   ): Promise<SubmissionResult<XrpTransferIntent>> {
     const account = this.host.resolveAccount(options?.from)
+    const to = await resolveParty(account, params.to, 'to')
+    const destinationTag = settleDestinationTag(to, params.destinationTag)
     const transaction: Payment = {
       TransactionType: 'Payment',
       Account: account.address,
-      Destination: params.to,
+      Destination: to.address,
       Amount: xrpDrops(params.amount, 'amount'),
+    }
+    if (destinationTag !== undefined) {
+      transaction.DestinationTag = destinationTag
     }
     const result = await submitTransaction(this.host, {
       transaction,
@@ -183,8 +211,9 @@ export class XRP {
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       autoReleaseQuarantine: options?.autoReleaseQuarantine,
+      partyRefs: partyRefsOf({ Destination: to }),
     })
-    return withIntent(result, { to: params.to, amount: params.amount })
+    return withIntent(result, { to: to.address, amount: params.amount })
   }
 
   /**

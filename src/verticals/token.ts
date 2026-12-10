@@ -1,11 +1,4 @@
-import { MPTokenAuthorizeFlags, MPTokenIssuanceSetFlags } from 'xrpl'
-import type {
-  Clawback,
-  MPTokenAuthorize,
-  MPTokenIssuanceDestroy,
-  MPTokenIssuanceSet,
-  Payment,
-} from 'xrpl'
+import type { Clawback, MPTokenIssuanceDestroy, Payment } from 'xrpl'
 
 import { toLedgerAmount } from '../amount/index.js'
 import { extraStepOptions } from '../confidential/submit.js'
@@ -14,6 +7,11 @@ import { IntentValidationError } from '../errors.js'
 import { continueMultiStep } from '../orchestration/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
+import {
+  partyRefsOf,
+  resolveParty,
+  settleDestinationTag,
+} from '../pipeline/party.js'
 
 import {
   confidentialIssueKeys,
@@ -48,6 +46,7 @@ import {
   extractMptIssuanceId,
   mptIssuanceIdFromLedger,
 } from './token.helpers.js'
+import { submitTokenAuthorize, submitTokenLock } from './token.holders.js'
 import { listTokens, retrieveToken } from './token.reads.js'
 import type {
   TokenAuthorizeParams,
@@ -199,7 +198,11 @@ export class Token {
     params: TokenAuthorizeParams,
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
-    return this.submitAuthorize(params, false, options)
+    return submitTokenAuthorize(this.host, {
+      params,
+      unauthorize: false,
+      options,
+    })
   }
 
   /**
@@ -213,7 +216,11 @@ export class Token {
     params: TokenAuthorizeParams,
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
-    return this.submitAuthorize(params, true, options)
+    return submitTokenAuthorize(this.host, {
+      params,
+      unauthorize: true,
+      options,
+    })
   }
 
   /**
@@ -222,12 +229,22 @@ export class Token {
    * @param params - The issuance id and the holder to authorize.
    * @param options - Source account and fee override.
    * @returns The submission result.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async grantHolder(
     params: TokenHolderParams,
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
-    return this.submitAuthorize(params, false, options)
+    return submitTokenAuthorize(this.host, {
+      params,
+      unauthorize: false,
+      options,
+    })
   }
 
   /**
@@ -236,12 +253,22 @@ export class Token {
    * @param params - The issuance id and the holder to revoke.
    * @param options - Source account and fee override.
    * @returns The submission result.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async revokeHolder(
     params: TokenHolderParams,
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
-    return this.submitAuthorize(params, true, options)
+    return submitTokenAuthorize(this.host, {
+      params,
+      unauthorize: true,
+      options,
+    })
   }
 
   /**
@@ -250,12 +277,18 @@ export class Token {
    * @param params - The issuance id and optional holder.
    * @param options - Source account and fee override.
    * @returns The submission result.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async lock(
     params: TokenLockParams,
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string; locked: boolean }>> {
-    return this.submitLock(params, true, options)
+    return submitTokenLock(this.host, { params, lock: true, options })
   }
 
   /**
@@ -264,12 +297,18 @@ export class Token {
    * @param params - The issuance id and optional holder.
    * @param options - Source account and fee override.
    * @returns The submission result.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async unlock(
     params: TokenLockParams,
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string; locked: boolean }>> {
-    return this.submitLock(params, false, options)
+    return submitTokenLock(this.host, { params, lock: false, options })
   }
 
   /**
@@ -324,6 +363,12 @@ export class Token {
    * (see {@link TokenTransferOptions}).
    * @returns The result, echoing the transfer as its intent output.
    * @throws {@link IntentValidationError} if the amount's asset is not an MPT.
+   * @throws {@link SignerCapabilityError} if `to` is a Ripple Custody reference
+   * and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if the reference does not exist, or
+   * `destinationTag` contradicts an endpoint's own.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async transfer(
     params: TokenTransferParams,
@@ -335,11 +380,16 @@ export class Token {
       )
     }
     const account = this.host.resolveAccount(options?.from)
+    const to = await resolveParty(account, params.to, 'to')
+    const destinationTag = settleDestinationTag(to, params.destinationTag)
     const tx: Payment = {
       TransactionType: 'Payment',
       Account: account.address,
-      Destination: params.to,
+      Destination: to.address,
       Amount: toLedgerAmount(params.amount),
+    }
+    if (destinationTag !== undefined) {
+      tx.DestinationTag = destinationTag
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,
@@ -348,8 +398,9 @@ export class Token {
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       autoReleaseQuarantine: options?.autoReleaseQuarantine,
+      partyRefs: partyRefsOf({ Destination: to }),
     })
-    return withIntent(result, { to: params.to, amount: params.amount.value })
+    return withIntent(result, { to: to.address, amount: params.amount.value })
   }
 
   /**
@@ -363,6 +414,12 @@ export class Token {
    * @param options - Issuer account, fee override, and idempotency key.
    * @returns The result, echoing `{ holder, amount }` as its intent output.
    * @throws {@link IntentValidationError} if the amount's asset is not an MPT.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async clawback(
     params: TokenClawbackParams,
@@ -377,11 +434,12 @@ export class Token {
         'Token.clawback requires an MPT amount; use iou.clawback for issued currencies.',
       )
     }
+    const holder = await resolveParty(issuer, params.holder, 'holder')
     const transaction: Clawback = {
       TransactionType: 'Clawback',
       Account: issuer.address,
       Amount: amount,
-      Holder: params.holder,
+      Holder: holder.address,
     }
     const result = await submitTransaction(this.host, {
       transaction,
@@ -389,9 +447,10 @@ export class Token {
       fee: options?.fee,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
+      partyRefs: partyRefsOf({ Holder: holder }),
     })
     return withIntent(result, {
-      holder: params.holder,
+      holder: holder.address,
       amount: params.amount.value,
     })
   }
@@ -602,82 +661,5 @@ export class Token {
       )
     }
     return mptIssuanceId
-  }
-
-  /**
-   * Build and submit an `MPTokenAuthorize`.
-   *
-   * @param params - The issuance id and optional specific holder.
-   * @param params.mptIssuanceId - The MPT issuance id.
-   * @param params.holder - A specific holder to (de)authorize, or self if omitted.
-   * @param unauthorize - Whether to set the unauthorize flag.
-   * @param options - Source account and fee override.
-   * @returns The submission result.
-   */
-  private async submitAuthorize(
-    params: { readonly mptIssuanceId: string; readonly holder?: string },
-    unauthorize: boolean,
-    options?: TokenWriteOptions,
-  ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
-    const account = this.host.resolveAccount(options?.from)
-    const tx: MPTokenAuthorize = {
-      TransactionType: 'MPTokenAuthorize',
-      Account: account.address,
-      MPTokenIssuanceID: params.mptIssuanceId,
-    }
-    if (params.holder !== undefined) {
-      tx.Holder = params.holder
-    }
-    if (unauthorize) {
-      tx.Flags = MPTokenAuthorizeFlags.tfMPTUnauthorize
-    }
-    const result = await submitTransaction(this.host, {
-      transaction: tx,
-      account,
-      fee: options?.fee,
-      dryRun: options?.dryRun,
-      idempotencyKey: options?.idempotencyKey,
-    })
-    return withIntent(result, { mptIssuanceId: params.mptIssuanceId })
-  }
-
-  /**
-   * Build and submit an `MPTokenIssuanceSet` lock/unlock.
-   *
-   * @param params - The issuance id and optional specific holder.
-   * @param params.mptIssuanceId - The MPT issuance id.
-   * @param params.holder - A specific holder to (un)lock, or the whole issuance.
-   * @param lock - `true` locks, `false` unlocks.
-   * @param options - Source account and fee override.
-   * @returns The submission result, echoing the lock state.
-   */
-  private async submitLock(
-    params: { readonly mptIssuanceId: string; readonly holder?: string },
-    lock: boolean,
-    options?: TokenWriteOptions,
-  ): Promise<SubmissionResult<{ mptIssuanceId: string; locked: boolean }>> {
-    const account = this.host.resolveAccount(options?.from)
-    const tx: MPTokenIssuanceSet = {
-      TransactionType: 'MPTokenIssuanceSet',
-      Account: account.address,
-      MPTokenIssuanceID: params.mptIssuanceId,
-      Flags: lock
-        ? MPTokenIssuanceSetFlags.tfMPTLock
-        : MPTokenIssuanceSetFlags.tfMPTUnlock,
-    }
-    if (params.holder !== undefined) {
-      tx.Holder = params.holder
-    }
-    const result = await submitTransaction(this.host, {
-      transaction: tx,
-      account,
-      fee: options?.fee,
-      dryRun: options?.dryRun,
-      idempotencyKey: options?.idempotencyKey,
-    })
-    return withIntent(result, {
-      mptIssuanceId: params.mptIssuanceId,
-      locked: lock,
-    })
   }
 }

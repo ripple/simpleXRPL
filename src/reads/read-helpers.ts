@@ -1,6 +1,7 @@
 import BigNumber from 'bignumber.js'
 import { ConnectionError } from 'xrpl'
 
+import type { ReadAccount } from '../domain/index.js'
 import { SimpleXRPLError } from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 
@@ -17,14 +18,20 @@ const XRP_DECIMALS = 6
  * configured.
  *
  * @param host - The client the read runs against.
- * @param account - An explicit r-address to query, if any.
+ * @param account - An explicit r-address to query, or the custodian's account
+ * id of one of the client's own accounts, if any.
  * @returns The r-address to query.
  * @throws {@link SimpleXRPLError} if no account is given and there is no primary.
+ * @throws {@link AccountNotFoundError} if an account id is not one of the
+ * client's accounts.
  */
 export function readAccountAddress(
   host: SubmissionHost,
-  account?: string,
+  account?: ReadAccount,
 ): string {
+  if (typeof account === 'object') {
+    return host.resolveAccount(account).address
+  }
   if (account !== undefined && account !== '') {
     return account
   }

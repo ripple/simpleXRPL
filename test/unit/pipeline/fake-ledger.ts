@@ -11,9 +11,11 @@ export interface FakeLedger extends LedgerPort {
  * Per-ledger overrides for how a `tx` lookup resolves. `txResult` is the engine
  * result a `tx` lookup reports for the (validated) transaction; it defaults to
  * `tesSUCCESS`. Set a `tec*`/`tem*` code to exercise the on-ledger success gate.
+ * `txJson` is the transaction the lookup returns as landed.
  */
 export interface FakeLedgerOptions {
   readonly txResult?: string
+  readonly txJson?: Record<string, unknown>
 }
 
 /**
@@ -51,6 +53,7 @@ export function fakeLedger(
           result: {
             hash,
             validated: true,
+            tx_json: options.txJson,
             meta: { TransactionResult: options.txResult ?? 'tesSUCCESS' },
           },
         } as unknown as T

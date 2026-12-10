@@ -276,3 +276,108 @@ describe('batchCustomProperties', () => {
     })
   })
 })
+
+describe('buildBatchOperation with party references', () => {
+  it('names the reference behind each inner transaction, by position', () => {
+    const operation = buildBatchOperation({
+      batch: batchOf([
+        payment(SUBMITTER),
+        payment(SUBMITTER, { DestinationTag: 4242 }),
+        payment(SUBMITTER),
+      ]),
+      sequencing: 'platform',
+      partyRefs: [
+        undefined,
+        {
+          Destination: {
+            ref: { endpointId: 'endpoint-1' },
+            address: DESTINATION,
+          },
+        },
+        {
+          Destination: {
+            ref: { accountId: 'account-1' },
+            address: DESTINATION,
+          },
+        },
+      ],
+    })
+
+    expect(operation.entries.map((entry) => entry.operation)).toMatchObject([
+      { destination: { address: DESTINATION, type: 'Address' } },
+      {
+        destination: { endpointId: 'endpoint-1', type: 'Endpoint' },
+        destinationTag: 4242,
+      },
+      { destination: { accountId: 'account-1', type: 'Account' } },
+    ])
+  })
+
+  it('names references under explicit sequencing too', () => {
+    const operation = buildBatchOperation({
+      batch: batchOf(
+        [
+          payment(SUBMITTER, { Sequence: 11 }),
+          payment(OTHER, { Sequence: 50 }),
+        ],
+        { Sequence: 10 },
+      ),
+      sequencing: 'explicit',
+      partyRefs: [
+        undefined,
+        {
+          Destination: {
+            ref: { endpointId: 'endpoint-1' },
+            address: DESTINATION,
+          },
+        },
+      ],
+    })
+
+    expect(operation.entries[1]).toMatchObject({
+      type: 'ParticipantOperation',
+      participant: { type: 'Address', address: OTHER },
+      operation: {
+        destination: { endpointId: 'endpoint-1', type: 'Endpoint' },
+      },
+    })
+  })
+})
+
+describe('toBatchInnerOperation with party references', () => {
+  it('names the reference in the inner operation', () => {
+    expect(
+      toBatchInnerOperation(payment(SUBMITTER), {
+        Destination: {
+          ref: { endpointId: 'endpoint-1' },
+          address: DESTINATION,
+        },
+      }),
+    ).toMatchObject({
+      type: 'Payment',
+      destination: { endpointId: 'endpoint-1', type: 'Endpoint' },
+    })
+  })
+})
+
+describe('buildBatchOperation with a misplaced party reference', () => {
+  it('refuses a reference resolved to another address than its inner transaction names', () => {
+    // The reference belongs to the second payment but sits at the first
+    // position: sending it would pay the endpoint from the wrong operation.
+    expect(() =>
+      buildBatchOperation({
+        batch: batchOf([
+          payment(SUBMITTER),
+          payment(SUBMITTER, { Destination: OTHER }),
+        ]),
+        sequencing: 'platform',
+        partyRefs: [
+          {
+            Destination: { ref: { endpointId: 'endpoint-1' }, address: OTHER },
+          },
+          undefined,
+        ],
+      }),
+    ).toThrow(IntentValidationError)
+  })
+})

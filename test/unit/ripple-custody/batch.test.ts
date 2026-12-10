@@ -27,6 +27,7 @@ import {
   BatchSigningMismatchError,
   CustodyApiError,
   DryRunFailedError,
+  IntentValidationError,
   SignerCapabilityError,
   UnsupportedInVersionError,
 } from '../../../src/errors.js'
@@ -945,6 +946,68 @@ describe('RippleCustody.submitBatch with another account’s operation', () => {
     ).rejects.toThrow(/does not verify/u)
     // Only the manifest was posted.
     expect(recorded.intents).toHaveLength(1)
+  })
+})
+
+describe('RippleCustody.submitBatch with Custody references', () => {
+  const ENDPOINT = { type: 'Endpoint', endpointId: 'endpoint-1' }
+  const BOUND = {
+    Destination: { ref: { endpointId: 'endpoint-1' }, address: DESTINATION },
+  }
+  const PLAIN = { type: 'Address', address: DESTINATION }
+
+  it('names each reference in the Batch it proposes for one account', async () => {
+    const batch = batchOf([payment(SUBMITTER), payment(SUBMITTER)])
+    const { custody, recorded, request } = await makeHarness()
+
+    await custody.submitBatch({
+      ...request(batch),
+      partyRefs: [undefined, BOUND],
+    })
+
+    expect(operationOf(recorded.intents[0]).entries).toMatchObject([
+      { operation: { destination: PLAIN } },
+      { operation: { destination: ENDPOINT } },
+    ])
+  })
+
+  it('names each reference both when asking what to sign and in the co-signed proposal', async () => {
+    const { account } = await localCosigner()
+    const batch = batchOf([payment(SUBMITTER), payment(account.address)])
+    const { custody, recorded, request } = await makeHarness({
+      dryRun: () => ok(dryRunBody([signerEntry(batch, account.address)])),
+    })
+
+    await custody.submitBatch({
+      ...request(batch, [account]),
+      partyRefs: [BOUND, undefined],
+    })
+
+    // Custody resolves a reference in the signing data it returns, so a
+    // proposal that dropped it would still verify: both are pinned here.
+    const expected = [
+      { operation: { destination: ENDPOINT } },
+      { operation: { destination: PLAIN } },
+    ]
+    expect(operationOf(recorded.dryRuns[0]).entries).toMatchObject(expected)
+    expect(operationOf(recorded.intents[0]).entries).toMatchObject(expected)
+  })
+
+  it('refuses a reference at the position of another inner transaction', async () => {
+    const elsewhere = Wallet.generate().classicAddress
+    const batch = batchOf([
+      payment(SUBMITTER),
+      { ...payment(SUBMITTER), Destination: elsewhere },
+    ])
+    const { custody, recorded, request } = await makeHarness()
+
+    await expect(
+      custody.submitBatch({
+        ...request(batch),
+        partyRefs: [undefined, BOUND],
+      }),
+    ).rejects.toBeInstanceOf(IntentValidationError)
+    expect(recorded.intents).toHaveLength(0)
   })
 })
 

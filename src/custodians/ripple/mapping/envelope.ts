@@ -1,6 +1,6 @@
 import type { Transaction } from 'xrpl'
 
-import type { FeeIntent } from '../../../domain/index.js'
+import type { FeeIntent, PartyRefs } from '../../../domain/index.js'
 import type { components } from '../../../generated/custody.js'
 import { uuidV7 } from '../../../ids/index.js'
 import type { IntentSigner } from '../auth/intent-signer.js'
@@ -37,6 +37,12 @@ export interface BuildEnvelopeOptions {
    * always supplies one so it is fixed before the intent is created.
    */
   readonly idempotencyKey?: string
+  /**
+   * The Custody references the transaction's addresses were resolved from;
+   * each is sent in place of its address where the operation can name an
+   * account or endpoint.
+   */
+  readonly partyRefs?: PartyRefs
 }
 
 /** An unsigned `v0_CreateTransactionOrder` payload, and the id it carries. */
@@ -126,7 +132,7 @@ export function buildTransactionOrderPayload(
       accountId: options.accountId,
       ledgerId: options.ledgerId,
       id: intentId,
-      operation: txToOperation(options.transaction),
+      operation: txToOperation(options.transaction, options.partyRefs),
       feeStrategy,
       maximumFee,
       memos: toMemos(options.transaction),

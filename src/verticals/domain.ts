@@ -4,13 +4,14 @@ import type {
   PermissionedDomainSet,
 } from 'xrpl'
 
-import type { SubmissionResult } from '../domain/index.js'
+import type { Account, SubmissionResult } from '../domain/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
+import { resolveParty } from '../pipeline/party.js'
 
 import { listDomains, retrieveDomain } from './domain.reads.js'
 import type {
-  AcceptedCredential,
+  AcceptedCredentialInput,
   DomainCreateParams,
   DomainDeleteParams,
   DomainIntent,
@@ -66,6 +67,10 @@ export class Domain {
    * @param params - The credentials the new domain accepts.
    * @param options - Source account and fee override.
    * @returns The result, with the new domain id as its intent output.
+   * @throws {@link SignerCapabilityError} if a `credList` issuer is a Ripple
+   * Custody reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async create(
     params: DomainCreateParams,
@@ -75,7 +80,10 @@ export class Domain {
     const tx: PermissionedDomainSet = {
       TransactionType: 'PermissionedDomainSet',
       Account: account.address,
-      AcceptedCredentials: params.credList.map(toAuthorizeCredential),
+      AcceptedCredentials: await toAuthorizeCredentials(
+        account,
+        params.credList,
+      ),
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,
@@ -93,6 +101,10 @@ export class Domain {
    * @param params - The domain id and its new accepted credentials.
    * @param options - Source account and fee override.
    * @returns The result, echoing the domain id.
+   * @throws {@link SignerCapabilityError} if a `credList` issuer is a Ripple
+   * Custody reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async setCredentials(
     params: DomainSetCredentialsParams,
@@ -103,7 +115,10 @@ export class Domain {
       TransactionType: 'PermissionedDomainSet',
       Account: account.address,
       DomainID: params.domain,
-      AcceptedCredentials: params.credList.map(toAuthorizeCredential),
+      AcceptedCredentials: await toAuthorizeCredentials(
+        account,
+        params.credList,
+      ),
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,
@@ -144,20 +159,30 @@ export class Domain {
 }
 
 /**
- * Map an accepted-credential to the on-ledger AuthorizeCredential shape.
+ * Map accepted credentials to the on-ledger AuthorizeCredential shape. An
+ * issuer named by a custodian reference is resolved to its address: the
+ * transaction takes addresses only.
  *
- * @param credential - The issuer and (plain) credential type.
- * @returns The AuthorizeCredential with a hex-encoded credential type.
+ * @param account - The account making the write, whose custodian resolves a
+ * reference.
+ * @param credList - Each issuer and (plain) credential type.
+ * @returns The AuthorizeCredentials, with hex-encoded credential types.
  */
-function toAuthorizeCredential(
-  credential: AcceptedCredential,
-): AuthorizeCredential {
-  return {
-    Credential: {
-      Issuer: credential.issuer,
-      CredentialType: toHex(credential.credType),
-    },
-  }
+async function toAuthorizeCredentials(
+  account: Account,
+  credList: readonly AcceptedCredentialInput[],
+): Promise<AuthorizeCredential[]> {
+  return Promise.all(
+    credList.map(async (credential) => {
+      const issuer = await resolveParty(account, credential.issuer, 'issuer')
+      return {
+        Credential: {
+          Issuer: issuer.address,
+          CredentialType: toHex(credential.credType),
+        },
+      }
+    }),
+  )
 }
 
 /**

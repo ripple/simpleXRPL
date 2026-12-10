@@ -11,6 +11,11 @@ import type { Account, SubmissionResult } from '../domain/index.js'
 import { runMultiStep } from '../orchestration/index.js'
 import type { SubmissionHost, SubmitRequest } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
+import {
+  partyRefsOf,
+  resolveParty,
+  settleDestinationTag,
+} from '../pipeline/party.js'
 import { listBookOffers } from '../reads/offers.js'
 import type { ListOffersResult } from '../reads/offers.js'
 
@@ -189,6 +194,10 @@ export class IOU {
    * @param options - Issuer account, fee override, and idempotency key (see
    * {@link IOUWriteOptions}).
    * @returns The submission result, with `{ holder }` as the intent output.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async authorize(
     params: IOUAuthorizeParams,
@@ -197,12 +206,15 @@ export class IOU {
     const issuer = this.host.resolveAccount(options?.from)
     // Fail fast rather than submit a transaction the ledger will never apply.
     await assertRequireAuthEnabled(this.host, issuer.address)
+    // A trust line names its counterparty inside an amount, where Custody's
+    // operation takes an address only: the reference is resolved, not sent.
+    const holder = await resolveParty(issuer, params.holder, 'holder')
     const transaction: TrustSet = {
       TransactionType: 'TrustSet',
       Account: issuer.address,
       LimitAmount: {
         currency: encodeCurrencyCode(params.ticker),
-        issuer: params.holder,
+        issuer: holder.address,
         value: '0',
       },
       Flags: TrustSetFlags.tfSetfAuth,
@@ -214,7 +226,7 @@ export class IOU {
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
-    return withIntent(result, { holder: params.holder })
+    return withIntent(result, { holder: holder.address })
   }
 
   /**
@@ -227,6 +239,10 @@ export class IOU {
    * @returns The last step's submission result, with `{ holder }` as the
    * intent output.
    * @throws {@link MultiStepFailureError} if either step fails.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async lock(
     params: IOULockParams,
@@ -249,6 +265,10 @@ export class IOU {
    * @returns The last step's submission result, with `{ holder }` as the
    * intent output.
    * @throws {@link MultiStepFailureError} if either step fails.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
    */
   public async unlock(
     params: IOULockParams,
@@ -274,6 +294,12 @@ export class IOU {
    * {@link IOUWriteOptions}).
    * @returns The submission result, with `{ holder, amount }` as the intent
    * output.
+   * @throws {@link SignerCapabilityError} if `holder` is a Ripple Custody
+   * reference and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if a Ripple Custody reference does not
+   * exist.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async clawback(
     params: IOUClawbackParams,
@@ -281,12 +307,13 @@ export class IOU {
   ): Promise<SubmissionResult<IOUClawbackIntent>> {
     const issuer = this.host.resolveAccount(options?.from)
     await assertClawbackEnabled(this.host, issuer.address)
+    const holder = await resolveParty(issuer, params.holder, 'holder')
     const transaction: Clawback = {
       TransactionType: 'Clawback',
       Account: issuer.address,
       Amount: {
         currency: encodeCurrencyCode(params.ticker),
-        issuer: params.holder,
+        issuer: holder.address,
         value: iouValue(params.amount, 'amount'),
       },
     }
@@ -296,8 +323,12 @@ export class IOU {
       fee: options?.fee,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
+      partyRefs: partyRefsOf({ Holder: holder }),
     })
-    return withIntent(result, { holder: params.holder, amount: params.amount })
+    return withIntent(result, {
+      holder: holder.address,
+      amount: params.amount,
+    })
   }
 
   /**
@@ -308,6 +339,12 @@ export class IOU {
    * quarantine auto-release (see {@link IOUTransferOptions}).
    * @returns The submission result, with `{ to, amount }` as the
    * intent output.
+   * @throws {@link SignerCapabilityError} if `to` is a Ripple Custody reference
+   * and the source account is not a Ripple Custody account.
+   * @throws {@link IntentValidationError} if the reference does not exist, or
+   * `destinationTag` contradicts an endpoint's own.
+   * @throws {@link PartyMismatchError} if the transaction landed on another
+   * party than the reference resolved to.
    */
   public async transfer(
     params: IOUTransferParams,
@@ -319,7 +356,12 @@ export class IOU {
       issuer: issuer.address,
       value: iouValue(params.amount, 'amount'),
     }
-    const transaction = buildIssuedPayment(issuer.address, params.to, amount)
+    const to = await resolveParty(issuer, params.to, 'to')
+    const destinationTag = settleDestinationTag(to, params.destinationTag)
+    const transaction = buildIssuedPayment(issuer.address, to.address, amount)
+    if (destinationTag !== undefined) {
+      transaction.DestinationTag = destinationTag
+    }
     const result = await submitTransaction(this.host, {
       transaction,
       account: issuer,
@@ -327,9 +369,10 @@ export class IOU {
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       autoReleaseQuarantine: options?.autoReleaseQuarantine,
+      partyRefs: partyRefsOf({ Destination: to }),
     })
     return withIntent(result, {
-      to: params.to,
+      to: to.address,
       amount: params.amount,
     })
   }
@@ -410,11 +453,13 @@ export class IOU {
   ): Promise<SubmissionResult<IOULockIntent>> {
     const issuer = this.host.resolveAccount(options?.from)
     const currency = encodeCurrencyCode(params.ticker)
+    // As for `authorize`: resolved to the address a trust line takes.
+    const holder = await resolveParty(issuer, params.holder, 'holder')
     const results = await runMultiStep(
       this.host,
       flags.map((flag) => ({
         transaction: buildFreeze(issuer.address, currency, {
-          holder: params.holder,
+          holder: holder.address,
           flag,
         }),
         account: issuer,
@@ -422,7 +467,7 @@ export class IOU {
         dryRun: options?.dryRun,
       })),
     )
-    return withIntent(results[results.length - 1], { holder: params.holder })
+    return withIntent(results[results.length - 1], { holder: holder.address })
   }
 
   /**

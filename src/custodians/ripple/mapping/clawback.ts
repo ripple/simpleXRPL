@@ -1,5 +1,6 @@
 import type { Clawback } from 'xrpl'
 
+import type { PartyRefs } from '../../../domain/index.js'
 import { SignerCapabilityError } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
@@ -17,11 +18,13 @@ import { toCustodyIouAmount } from './iou-amount.js'
  * issuer is the transaction's `Account`) and never sets a top-level `Holder`.
  *
  * @param tx - The `Clawback` transaction.
+ * @param refs - The Custody references its addresses were resolved from.
  * @returns The Custody `Clawback` operation.
  * @throws {@link SignerCapabilityError} if an MPT clawback omits `Holder`.
  */
 export function mapClawback(
   tx: Clawback,
+  refs?: PartyRefs,
 ): components['schemas']['Core_XrplOperation_Clawback'] {
   if ('mpt_issuance_id' in tx.Amount) {
     if (tx.Holder === undefined) {
@@ -33,7 +36,7 @@ export function mapClawback(
     return {
       type: 'Clawback',
       currency: toClawbackCurrency(tx.Amount, tx.Account),
-      holder: toDestination(tx.Holder),
+      holder: toDestination(tx.Holder, refs?.Holder),
       value: tx.Amount.value,
     }
   }
@@ -42,7 +45,7 @@ export function mapClawback(
   return {
     type: 'Clawback',
     currency: toClawbackCurrency(tx.Amount, tx.Account),
-    holder: toDestination(tx.Amount.issuer),
+    holder: toDestination(tx.Amount.issuer, refs?.Holder),
     value: toCustodyIouAmount(tx.Amount.value),
   }
 }

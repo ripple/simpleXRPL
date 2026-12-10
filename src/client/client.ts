@@ -5,6 +5,7 @@ import { RippleCustody } from '../custodians/ripple/index.js'
 import type { Account, AccountSelector, Custodian } from '../domain/index.js'
 import {
   AccountNotFoundError,
+  IntentValidationError,
   NoSignerError,
   SimpleXRPLError,
 } from '../errors.js'
@@ -313,11 +314,16 @@ export class SimpleXRPLClient implements SubmissionHost {
    * Resolve the account an operation acts on. With no selector, uses the primary
    * signer's primary account.
    *
-   * @param selector - An address, an explicit address, or a signer/account pair.
+   * @param selector - An address, an explicit address, a custodian's account
+   *   id, or a signer/account pair.
    * @returns The resolved account.
    * @throws {@link NoSignerError} if no selector is given and no signer is configured.
-   * @throws {@link AccountNotFoundError} if the address is not registered, or the
-   *   explicit `{ signer, account }` account is not one the signer owns.
+   * @throws {@link AccountNotFoundError} if the address or account id is not
+   *   registered, or the explicit `{ signer, account }` account is not one the
+   *   signer owns.
+   * @throws {@link IntentValidationError} if an account id is empty or not a
+   *   string, or is given together with an address.
+   * @throws {@link SimpleXRPLError} if an account id covers several addresses.
    */
   public resolveAccount(selector?: AccountSelector): Account {
     if (selector === undefined) {
@@ -325,6 +331,16 @@ export class SimpleXRPLClient implements SubmissionHost {
     }
     if (typeof selector === 'string') {
       return this.lookup(selector)
+    }
+    if ('accountId' in selector) {
+      // Checked before `address`: an id given together with an address must
+      // not be dropped in favour of the address.
+      if ('address' in selector) {
+        throw new IntentValidationError(
+          'Select the account by `address` or by `accountId`, not both.',
+        )
+      }
+      return this.lookupByCustodianId(selector.accountId)
     }
     if ('address' in selector) {
       return this.lookup(selector.address)
@@ -368,6 +384,40 @@ export class SimpleXRPLClient implements SubmissionHost {
   /** Close the ledger connection (no-op for a ledger that manages its own). */
   public async disconnect(): Promise<void> {
     await this.ledger.disconnect?.()
+  }
+
+  /**
+   * Look up an account by its custodian's own account id (a Ripple Custody
+   * `accountId`), among the accounts bound on the connected network.
+   *
+   * @param accountId - The custodian's account id, as the caller passed it.
+   * @returns The registered account.
+   * @throws {@link IntentValidationError} if the id is not a non-empty string.
+   * @throws {@link AccountNotFoundError} if no registered account has that id.
+   * @throws {@link SimpleXRPLError} if the id covers several addresses.
+   */
+  private lookupByCustodianId(accountId: unknown): Account {
+    // A missing id (an unset variable, say) must never match: accounts no
+    // custodian holds have no custodian id either, and would all compare equal.
+    if (typeof accountId !== 'string' || accountId === '') {
+      throw new IntentValidationError(
+        '`accountId` must be a non-empty custodian account id.',
+      )
+    }
+    const matches = Array.from(this.accountIndex.values()).filter(
+      (account) => account.custodianRef === accountId,
+    )
+    if (matches.length === 0) {
+      throw new AccountNotFoundError(accountId)
+    }
+    if (matches.length > 1) {
+      throw new SimpleXRPLError(
+        `Account id ${accountId} covers several addresses ` +
+          `(${matches.map((match) => match.address).join(', ')}); ` +
+          'select the account by address.',
+      )
+    }
+    return matches[0]
   }
 
   /**

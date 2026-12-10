@@ -1,4 +1,5 @@
 import type { Amount } from '../amount/index.js'
+import type { ReadAccount } from '../domain/index.js'
 
 /** Parameters for {@link Token.enableConfidential}. */
 export interface TokenEnableConfidentialParams {
@@ -158,7 +159,7 @@ export interface TokenConfidentialBalanceParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly holder?: string
+  readonly holder?: ReadAccount
 }
 
 /** A holding's confidential balance fields as stored: ciphertexts, in hex. */

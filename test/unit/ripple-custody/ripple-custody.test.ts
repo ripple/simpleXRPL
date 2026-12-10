@@ -18,13 +18,14 @@ import type {
   HttpResponse,
 } from '../../../src/custodians/ripple/transport/http-port.js'
 import type { CustodyApiVersion } from '../../../src/custodians/ripple/versioning/capabilities.js'
-import type { SubmissionContext } from '../../../src/domain/index.js'
+import type { PartyRefs, SubmissionContext } from '../../../src/domain/index.js'
 import {
   AccountNotFoundError,
   CustodyAuthError,
   DryRunFailedError,
   IntentPendingError,
   IntentValidationError,
+  PartyMismatchError,
   SignerCapabilityError,
   SimpleXRPLError,
   UnsupportedInVersionError,
@@ -67,6 +68,7 @@ interface Routes {
   manifestGet?: () => HttpResponse
   dryRun?: (body: unknown) => HttpResponse
   openApi?: () => HttpResponse
+  endpoint?: () => HttpResponse
 }
 
 /**
@@ -137,6 +139,11 @@ function buildRoutes(routes: Routes): Route[] {
           routes.me ??
           ((): HttpResponse => ok(meBody(DOMAIN_ID, AUTHOR_USER_ID)))
         )(),
+    },
+    {
+      test: (request): boolean => request.url.includes('/endpoints/'),
+      respond: (): HttpResponse =>
+        (routes.endpoint ?? ((): HttpResponse => status(404, {})))(),
     },
     {
       test: (request): boolean => request.url.includes('/v1/ledgers'),
@@ -677,6 +684,195 @@ describe('RippleCustody.submitAndWait', () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+})
+
+describe('RippleCustody party references', () => {
+  /**
+   * The operation of the transaction order the custodian posted.
+   *
+   * @param http - The fake transport.
+   * @returns The posted intent's XRPL operation.
+   */
+  function postedOperation(http: FakeHttpPort): Record<string, unknown> {
+    const post = http.requests.find(
+      (request) =>
+        request.method === 'POST' && request.url.endsWith('/v1/intents'),
+    )
+    const body = JSON.parse(post?.body ?? '{}') as {
+      request: {
+        payload: { parameters: { operation: Record<string, unknown> } }
+      }
+    }
+    return body.request.payload.parameters.operation
+  }
+
+  const ENDPOINT_REFS: PartyRefs = {
+    Destination: { ref: { endpointId: 'endpoint-1' }, address: TAKER },
+  }
+
+  /**
+   * A ledger whose `tx` lookup returns the given transaction as landed.
+   *
+   * @param txJson - The landed transaction's fields.
+   * @returns The fake ledger.
+   */
+  function landedAs(txJson: Record<string, unknown>): FakeLedger {
+    return fakeLedger('FAKEHASH', { txJson })
+  }
+
+  it('names the endpoint an address was resolved from in the posted intent', async () => {
+    const { custody, http } = await makeCustody()
+
+    await custody.submitAndWait(
+      { ...PAYMENT_TX, DestinationTag: 4242 },
+      makeContext(custody, {
+        partyRefs: ENDPOINT_REFS,
+        ledger: landedAs({ Destination: TAKER, DestinationTag: 4242 }),
+      }),
+    )
+
+    expect(postedOperation(http)).toMatchObject({
+      type: 'Payment',
+      destination: { type: 'Endpoint', endpointId: 'endpoint-1' },
+      destinationTag: 4242,
+    })
+  })
+
+  it('refuses a reference bound to another address than the transaction names', async () => {
+    const { custody, http } = await makeCustody()
+    const before = http.requests.length
+
+    await expect(
+      custody.submitAndWait(
+        PAYMENT_TX,
+        makeContext(custody, {
+          partyRefs: {
+            Destination: {
+              ref: { endpointId: 'endpoint-1' },
+              address: PRIMARY_ADDRESS,
+            },
+          },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(IntentValidationError)
+    // Nothing was proposed.
+    expect(
+      http.requests
+        .slice(before)
+        .some((request) => request.url.endsWith('/v1/intents')),
+    ).toBe(false)
+  })
+
+  it('reports a referenced payment that landed on another address', async () => {
+    // Custody resolves the endpoint itself: it may have changed since the
+    // write resolved it.
+    const { custody } = await makeCustody()
+
+    await expect(
+      custody.submitAndWait(
+        PAYMENT_TX,
+        makeContext(custody, {
+          partyRefs: ENDPOINT_REFS,
+          ledger: landedAs({ Destination: PRIMARY_ADDRESS }),
+        }),
+      ),
+    ).rejects.toThrow(PartyMismatchError)
+  })
+
+  it('reports a referenced payment that landed with another destination tag', async () => {
+    const { custody } = await makeCustody()
+
+    await expect(
+      custody.submitAndWait(
+        { ...PAYMENT_TX, DestinationTag: 4242 },
+        makeContext(custody, {
+          partyRefs: ENDPOINT_REFS,
+          ledger: landedAs({ Destination: TAKER }),
+        }),
+      ),
+    ).rejects.toThrow(/DestinationTag is unset, not 4242/u)
+  })
+
+  it('does not check the landed transaction of a write that used no reference', async () => {
+    const { custody } = await makeCustody()
+
+    await expect(
+      custody.submitAndWait(
+        PAYMENT_TX,
+        makeContext(custody, {
+          ledger: landedAs({ Destination: PRIMARY_ADDRESS }),
+        }),
+      ),
+    ).resolves.toMatchObject({ source: 'custody' })
+  })
+
+  it('sends the plain address when there is no reference', async () => {
+    const { custody, http } = await makeCustody()
+
+    await custody.submitAndWait(PAYMENT_TX, makeContext(custody))
+
+    expect(postedOperation(http)).toMatchObject({
+      destination: { type: 'Address', address: TAKER },
+    })
+  })
+
+  it('resolves an endpoint id to its address and destination tag', async () => {
+    const { custody, http } = await makeCustody({
+      endpoint: () =>
+        ok({
+          data: {
+            id: 'endpoint-1',
+            address: TAKER,
+            ledgerId: 'xrpl-1',
+            parameters: { type: 'XRPL', destinationTag: 4242 },
+          },
+        }),
+    })
+    const { account } = makeContext(custody)
+
+    await expect(
+      custody.resolveParty(
+        { endpointId: 'endpoint-1' },
+        { ...account, ledgerId: 'xrpl-1' },
+      ),
+    ).resolves.toStrictEqual({ address: TAKER, destinationTag: 4242 })
+    expect(
+      http.requests.some((request) =>
+        request.url.endsWith(`/v1/domains/${DOMAIN_ID}/endpoints/endpoint-1`),
+      ),
+    ).toBe(true)
+  })
+
+  it('resolves an account id to that account’s address on the same ledger', async () => {
+    const { custody } = await makeCustody()
+    const { account } = makeContext(custody)
+
+    await expect(
+      custody.resolveParty(
+        { accountId: ACCOUNT_ID },
+        { ...account, ledgerId: 'xrpl-1' },
+      ),
+    ).resolves.toStrictEqual({ address: PRIMARY_ADDRESS })
+  })
+
+  it('reports an endpoint the domain does not have', async () => {
+    const { custody } = await makeCustody()
+    const { account } = makeContext(custody)
+
+    await expect(
+      custody.resolveParty({ endpointId: 'missing' }, account),
+    ).rejects.toBeInstanceOf(IntentValidationError)
+  })
+
+  it('reports an id Custody does not accept as one', async () => {
+    // Custody answers an alias, or anything else that is not a UUID, with 400.
+    const { custody } = await makeCustody({ endpoint: () => status(400, {}) })
+    const { account } = makeContext(custody)
+
+    await expect(
+      custody.resolveParty({ endpointId: 'treasury-alias' }, account),
+    ).rejects.toThrow(/does not accept endpoint treasury-alias as an id/u)
   })
 })
 

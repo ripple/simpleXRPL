@@ -3,6 +3,7 @@ import type { Batch as BatchTransaction, BatchSigner, Transaction } from 'xrpl'
 
 import type {
   Account,
+  PartyRefs,
   SubmissionContext,
   SubmissionResult,
 } from '../domain/index.js'
@@ -18,16 +19,14 @@ import { validateProtocol } from '../pipeline/pipeline.js'
 
 import {
   assertBatchMode,
-  assertOperationCount,
   autofillBatch,
   buildBatch,
   plainInners,
   requiredBatchSigners,
-  toBatchInner,
 } from './assemble.js'
 import type { BatchInner } from './assemble.js'
 import { captureBatch } from './capture.js'
-import type { BatchCapture } from './capture.js'
+import { collectInners } from './collect.js'
 import { retrieveBatch } from './reads.js'
 import {
   deriveBatchStatus,
@@ -148,35 +147,6 @@ function ledgerIndexOf(result: SubmissionResult): number | undefined {
   return typeof ledgerIndex === 'number' ? ledgerIndex : undefined
 }
 
-/**
- * Redeem the operations a callback returned for what they captured, in
- * order: a built transaction each, or a confidential operation the Batch
- * builds when it is assembled.
- *
- * @param operations - What the caller's callback returned.
- * @param capture - The capture the callback's builder belongs to.
- * @returns The Batch's operations.
- * @throws {@link IntentValidationError} if there are too few or too many
- * operations, or one is invalid or not from this Batch's builder.
- */
-async function collectInners(
-  operations: readonly BatchOperation[],
-  capture: BatchCapture,
-): Promise<BatchInner[]> {
-  if (!Array.isArray(operations)) {
-    throw new IntentValidationError(
-      'The Batch callback must return an array of operations.',
-    )
-  }
-  assertOperationCount(operations.length)
-  const inners: BatchInner[] = []
-  for (const operation of operations) {
-    // eslint-disable-next-line no-await-in-loop -- in order: the first invalid operation is the one reported
-    inners.push(toBatchInner(await capture.take(operation)))
-  }
-  return inners
-}
-
 /** A Batch that is assembled and autofilled, but not yet signed. */
 interface AssembledBatch {
   /** The autofilled outer Batch. */
@@ -193,6 +163,12 @@ interface PreparedBatch {
 
   /** The operations, in order. */
   readonly inners: readonly BatchInner[]
+
+  /**
+   * The custodian references behind each operation's addresses, index-aligned
+   * with `inners`. Used only by a signer that builds the Batch itself.
+   */
+  readonly partyRefs: ReadonlyArray<PartyRefs | undefined>
 
   /** The accounts, other than the submitter, that must co-sign. */
   readonly cosigners: readonly Account[]
@@ -284,7 +260,12 @@ export class Batch {
     assertBatchMode(mode)
     const submitter = this.host.resolveAccount(options?.from)
     const capture = captureBatch(this.host, submitter)
-    const inners = await collectInners(await build(capture.builder), capture)
+    const collected = await collectInners(
+      await build(capture.builder),
+      capture,
+      submitter,
+    )
+    const { inners } = collected
     const cosigners = requiredBatchSigners(submitter.address, inners).map(
       (address) => this.host.resolveAccount(address),
     )
@@ -295,7 +276,7 @@ export class Batch {
       idempotencyKey: options?.idempotencyKey ?? uuidV7(),
     }
 
-    const prepared: PreparedBatch = { mode, inners, cosigners, context }
+    const prepared: PreparedBatch = { mode, ...collected, cosigners, context }
     const { result, steps } =
       submitter.signer.submitBatch === undefined
         ? await this.submitAssembled(prepared)
@@ -384,7 +365,7 @@ export class Batch {
   private async submitThroughSigner(
     prepared: PreparedBatch,
   ): Promise<SubmittedBatch> {
-    const { mode, inners, cosigners, context } = prepared
+    const { mode, inners, partyRefs, cosigners, context } = prepared
     const submitter = context.account
     // That backend builds every inner transaction itself, which it cannot do
     // for a confidential one: those need the account's confidential key.
@@ -394,6 +375,7 @@ export class Batch {
       batch,
       cosigners,
       context,
+      partyRefs,
     })
     if (result === undefined) {
       throw new SignerCapabilityError(
