@@ -73,13 +73,80 @@ export interface Account extends AccountRef {
 }
 
 /**
- * Caller-facing way to choose the source account for an operation: a bare address, an
- * explicit address, or a signer (optionally narrowed to one of its accounts).
+ * Caller-facing way to choose the source account for an operation: a bare
+ * address, an explicit address, a custodian's own account id (Ripple Custody's
+ * `accountId`), or a signer (optionally narrowed to one of its accounts).
  */
 export type AccountSelector =
   | string
   | { readonly address: string }
+  | { readonly accountId: string }
   | { readonly signer: Custodian; readonly account?: string }
+
+/**
+ * The account a read looks at: an XRPL r-address, or the custodian's own
+ * account id (a Ripple Custody `accountId`) of one of the client's accounts.
+ */
+export type ReadAccount = string | { readonly accountId: string }
+
+/**
+ * A custodian's own reference to the other party of a write, used in place of
+ * an XRPL address: one of its accounts (`accountId`) or one of its address-book
+ * endpoints (`endpointId`). Only Ripple Custody has these today.
+ */
+export type PartyRef =
+  { readonly accountId: string } | { readonly endpointId: string }
+
+/**
+ * The other party of a write (a recipient, a holder, an account to
+ * authorize): an XRPL r-address, or a {@link PartyRef} the source account's
+ * custodian resolves to one.
+ *
+ * A reference is looked up when the write is called, so the transaction is
+ * always built and validated with the address. Where the custodian's own
+ * operation can name the account or endpoint, it is sent the reference, and
+ * its policies and records see that and not a bare address.
+ */
+export type Party = string | PartyRef
+
+/** What a custodian resolved a {@link PartyRef} to. */
+export interface ResolvedParty {
+  /** The XRPL r-address the reference stands for. */
+  readonly address: string
+
+  /**
+   * The destination tag the reference carries, if any (a Ripple Custody
+   * endpoint can have one). Custody does not add it to a payment itself, so
+   * the SDK does.
+   */
+  readonly destinationTag?: number
+}
+
+/** The transaction fields a {@link PartyRef} can stand in for. */
+export type PartyField =
+  'Destination' | 'Holder' | 'Authorize' | 'Unauthorize' | 'Owner'
+
+/**
+ * A {@link PartyRef} together with the address it was resolved to. The two
+ * travel as a pair so that whoever sends the reference on can check it still
+ * belongs to the address in the transaction.
+ */
+export interface BoundPartyRef {
+  /** The reference the caller passed. */
+  readonly ref: PartyRef
+
+  /** The XRPL r-address it was resolved to, as the transaction carries it. */
+  readonly address: string
+}
+
+/**
+ * The references a transaction's addresses were resolved from, by the field
+ * each one filled. The transaction itself carries only the addresses; a
+ * custodian that can name the account or endpoint in its own operation reads
+ * the reference from here, and refuses one whose address is not the
+ * transaction's.
+ */
+export type PartyRefs = Readonly<Partial<Record<PartyField, BoundPartyRef>>>
 
 /**
  * A signed transaction ready to submit to xrpld.
@@ -143,6 +210,13 @@ export interface SubmissionContext {
    * default when omitted; a backend without the feature ignores it.
    */
   readonly autoReleaseQuarantine?: boolean
+
+  /**
+   * The custodian references the transaction's addresses were resolved from
+   * (see {@link PartyRefs}). Resolved by this account's own custodian; a
+   * backend with no such references never receives any.
+   */
+  readonly partyRefs?: PartyRefs
 }
 
 /**
@@ -279,6 +353,14 @@ export interface BatchSubmitRequest {
 
   /** The submission context; `context.account` is the submitting account. */
   readonly context: SubmissionContext
+
+  /**
+   * The custodian references each inner transaction's addresses were resolved
+   * from, index-aligned with the Batch's inner transactions. An entry is
+   * `undefined` when that transaction used none, or when its references belong
+   * to a different custodian than the one submitting.
+   */
+  readonly partyRefs?: ReadonlyArray<PartyRefs | undefined>
 }
 
 /**
@@ -348,6 +430,16 @@ export interface Custodian {
   readonly submitBatch?: (
     request: BatchSubmitRequest,
   ) => Promise<SubmissionResult>
+
+  /**
+   * Look up one of this custodian's own references to another party (see
+   * {@link PartyRef}) for a write that `account` makes. Absent on backends
+   * that have no such references; a write naming one is then refused.
+   */
+  readonly resolveParty?: (
+    ref: PartyRef,
+    account: Account,
+  ) => Promise<ResolvedParty>
 }
 
 /**

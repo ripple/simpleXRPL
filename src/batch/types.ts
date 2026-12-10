@@ -1,4 +1,8 @@
-import type { AccountSelector, SubmissionResult } from '../domain/index.js'
+import type {
+  AccountSelector,
+  ReadAccount,
+  SubmissionResult,
+} from '../domain/index.js'
 import type {
   AccountVertical,
   Credential,
@@ -260,7 +264,7 @@ export interface BatchListParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 
   /**
    * The most Batches to return.

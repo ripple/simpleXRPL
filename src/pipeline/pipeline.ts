@@ -4,6 +4,7 @@ import type { Transaction } from 'xrpl'
 import type {
   Account,
   FeeIntent,
+  PartyRefs,
   SubmissionContext,
   SubmissionHandle,
   SubmissionResult,
@@ -49,6 +50,12 @@ export interface SubmitRequest {
    * default.
    */
   readonly autoReleaseQuarantine?: boolean
+
+  /**
+   * The custodian references the transaction's addresses were resolved from,
+   * by field (see `resolveParty`).
+   */
+  readonly partyRefs?: PartyRefs
 }
 
 /**
@@ -147,6 +154,7 @@ async function prepareSubmission(
     timeoutMs: request.timeoutMs,
     async: request.async,
     autoReleaseQuarantine: request.autoReleaseQuarantine,
+    partyRefs: request.partyRefs,
   }
   return { account, resolved, context }
 }

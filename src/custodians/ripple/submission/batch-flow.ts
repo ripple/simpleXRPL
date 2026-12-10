@@ -223,7 +223,11 @@ async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
   )
   const signingData = await dryRunForSigningData(
     order,
-    buildBatchOperation({ batch: filled, sequencing: 'explicit' }),
+    buildBatchOperation({
+      batch: filled,
+      sequencing: 'explicit',
+      partyRefs: order.request.partyRefs,
+    }),
   )
   const signers = verifyBatchSigningData(filled, cosigners, signingData)
 
@@ -242,6 +246,7 @@ async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
   return buildBatchOperation({
     batch: filled,
     sequencing: 'explicit',
+    partyRefs: order.request.partyRefs,
     batchSigners,
     // Co-signing can take a while (each Custody co-signer is an approval), and
     // the expiry is not part of what was signed, so it is set afresh here.
@@ -324,13 +329,17 @@ export async function proposeBatchIntent(
   }
   // Map every inner transaction first, so an unsupported one is refused
   // before anything is looked up, signed or sent.
-  for (const raw of batch.RawTransactions) {
-    toBatchInnerOperation(raw.RawTransaction)
-  }
+  batch.RawTransactions.forEach((raw, index) => {
+    toBatchInnerOperation(raw.RawTransaction, request.partyRefs?.[index])
+  })
 
   let operation: BatchOperation
   if (cosigners.length === 0) {
-    operation = buildBatchOperation({ batch, sequencing: 'platform' })
+    operation = buildBatchOperation({
+      batch,
+      sequencing: 'platform',
+      partyRefs: request.partyRefs,
+    })
   } else {
     if (await intentExists(state, order.intentId)) {
       return order.intentId

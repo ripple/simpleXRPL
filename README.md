@@ -328,6 +328,8 @@ spec. The [Ripple Custody guide](./docs/ripple-custody.md) covers:
   timeouts);
 - [calling any Custody endpoint](./docs/ripple-custody.md#calling-the-custody-api),
   and proposing, approving, and rejecting intents;
+- [naming an account or endpoint by its Custody id](./docs/ripple-custody.md#accounts-and-endpoints-by-id)
+  instead of its address, as in `xrp.transfer({ to: { endpointId }, ... })`;
 - [waiting on intents](./docs/ripple-custody.md#waiting-on-intents) and
   [dry runs](./docs/ripple-custody.md#dry-runs);
 - [listing and releasing quarantined transfers](./docs/ripple-custody.md#quarantined-transfers);

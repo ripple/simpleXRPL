@@ -22,6 +22,9 @@ import type {
 import { batchLedger, failureOf, txnNotFound } from './batch-fixture.js'
 
 const OUTER_HASH = 'C'.repeat(64)
+
+/** The address every custodian reference resolves to in these tests. */
+const REFERENCED = Wallet.generate().classicAddress
 const LEDGER_INDEX = 700
 const NOT_IMPLEMENTED = async (): Promise<never> => {
   throw new Error('not implemented')
@@ -87,6 +90,12 @@ function batchingSigner(
     sign: NOT_IMPLEMENTED,
     submitAndWait: NOT_IMPLEMENTED,
     submitAsync: NOT_IMPLEMENTED,
+    // Every reference resolves to the same address; `tagged` carries a tag.
+    resolveParty: async (ref) => ({
+      address: REFERENCED,
+      destinationTag:
+        'endpointId' in ref && ref.endpointId === 'tagged' ? 4242 : undefined,
+    }),
     async submitBatch(request): Promise<SubmissionResult> {
       requests.push(request)
       return {
@@ -275,6 +284,63 @@ describe('batch.submit from a signer that submits the Batch itself', () => {
     expect(
       signer.requests[0].cosigners.map((cosigner) => cosigner.address),
     ).toEqual([other.classicAddress])
+  })
+
+  it('hands over the reference behind each operation’s address, by position', async () => {
+    const { client, signer } = await fixture()
+
+    await client.batch.submit('allOrNothing', (op) => [
+      op.xrp.transfer({ to: DESTINATION, amount: '1' }),
+      op.xrp.transfer({ to: { endpointId: 'tagged' }, amount: '2' }),
+      op.xrp.transfer({ to: { accountId: 'account-1' }, amount: '3' }),
+    ])
+
+    const [request] = signer.requests
+    expect(request.partyRefs).toStrictEqual([
+      undefined,
+      {
+        Destination: { ref: { endpointId: 'tagged' }, address: REFERENCED },
+      },
+      {
+        Destination: { ref: { accountId: 'account-1' }, address: REFERENCED },
+      },
+    ])
+    // The Batch itself is described with the resolved address and tag.
+    expect(
+      request.batch.RawTransactions.map((raw) => raw.RawTransaction),
+    ).toMatchObject([
+      { Destination: DESTINATION },
+      { Destination: REFERENCED, DestinationTag: 4242 },
+      { Destination: REFERENCED },
+    ])
+  })
+
+  it('keeps a reference another custodian resolved to itself', async () => {
+    const { client, signer, other } = await fixture({
+      // The accounts it lists point back at it, so it is extended in place.
+      extraSigner: (address) =>
+        Object.assign(batchingSigner(address), { signBatch: NOT_IMPLEMENTED }),
+    })
+
+    await client.batch.submit('allOrNothing', (op) => [
+      op.xrp.transfer({ to: { endpointId: 'plain' }, amount: '1' }),
+      op.xrp.transfer(
+        { to: { endpointId: 'plain' }, amount: '2' },
+        { from: other.classicAddress },
+      ),
+    ])
+
+    const [request] = signer.requests
+    // Both operations were built with the resolved address, but only the
+    // submitter's own custodian can name its reference in the Batch.
+    expect(request.partyRefs).toStrictEqual([
+      { Destination: { ref: { endpointId: 'plain' }, address: REFERENCED } },
+      undefined,
+    ])
+    expect(request.batch.RawTransactions[1].RawTransaction).toMatchObject({
+      Account: other.classicAddress,
+      Destination: REFERENCED,
+    })
   })
 
   it('refuses, before handing anything over, when a co-signer cannot co-sign', async () => {

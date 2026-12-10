@@ -1,5 +1,6 @@
 import type { Transaction } from 'xrpl'
 
+import type { PartyRefs } from '../../../domain/index.js'
 import { SignerCapabilityError } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
@@ -44,34 +45,40 @@ export const NATIVE_XRPL_TRANSACTORS: ReadonlySet<
  * {@link SignerCapabilityError} rather than being silently dropped.
  *
  * @param tx - The transaction to map.
+ * @param refs - The Custody references the transaction's addresses were
+ * resolved from, sent in place of the address where the operation can name an
+ * account or endpoint.
  * @returns The Custody native operation.
  * @throws {@link SignerCapabilityError} if the transactor isn't natively
  * modeled, or a required field has no native representation.
  */
 // eslint-disable-next-line complexity -- Whitelist dispatch: non-native transactors fall through to `default`, by design.
-export function txToOperation(tx: Transaction): XrplOperation {
+export function txToOperation(
+  tx: Transaction,
+  refs?: PartyRefs,
+): XrplOperation {
   // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- Unlisted transactors hit `default`, by design.
   switch (tx.TransactionType) {
     case 'AccountSet':
       return mapAccountSet(tx)
     case 'Clawback':
-      return mapClawback(tx)
+      return mapClawback(tx, refs)
     case 'DepositPreauth':
-      return mapDepositPreauth(tx)
+      return mapDepositPreauth(tx, refs)
     case 'EscrowFinish':
-      return mapEscrowFinish(tx)
+      return mapEscrowFinish(tx, refs)
     case 'MPTokenAuthorize':
-      return mapMPTokenAuthorize(tx)
+      return mapMPTokenAuthorize(tx, refs)
     case 'MPTokenIssuanceCreate':
       return mapMPTokenIssuanceCreate(tx)
     case 'MPTokenIssuanceDestroy':
       return mapMPTokenIssuanceDestroy(tx)
     case 'MPTokenIssuanceSet':
-      return mapMPTokenIssuanceSet(tx)
+      return mapMPTokenIssuanceSet(tx, refs)
     case 'OfferCreate':
       return mapOfferCreate(tx)
     case 'Payment':
-      return mapPayment(tx)
+      return mapPayment(tx, refs)
     case 'TrustSet':
       return mapTrustSet(tx)
     default:

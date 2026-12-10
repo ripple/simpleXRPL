@@ -72,7 +72,7 @@ describe('assertOnLedgerSuccess', () => {
 
     await expect(
       assertOnLedgerSuccess({ ledger, ...OPTIONS }),
-    ).resolves.toBeUndefined()
+    ).resolves.toMatchObject({ result: { validated: true } })
     // A validated result is authoritative on the first read — no polling.
     expect(calls()).toBe(1)
   })
@@ -112,7 +112,9 @@ describe('assertOnLedgerSuccess', () => {
       const promise = assertOnLedgerSuccess({ ledger, ...OPTIONS })
       await jest.advanceTimersByTimeAsync(2000)
 
-      await expect(promise).resolves.toBeUndefined()
+      await expect(promise).resolves.toMatchObject({
+        result: { validated: true },
+      })
       expect(calls()).toBe(2)
     } finally {
       jest.useRealTimers()
@@ -158,7 +160,9 @@ describe('assertOnLedgerSuccess', () => {
       const promise = assertOnLedgerSuccess({ ledger, ...OPTIONS })
       await jest.advanceTimersByTimeAsync(2000)
 
-      await expect(promise).resolves.toBeUndefined()
+      await expect(promise).resolves.toMatchObject({
+        result: { validated: true },
+      })
       expect(call).toBe(2)
     } finally {
       jest.useRealTimers()

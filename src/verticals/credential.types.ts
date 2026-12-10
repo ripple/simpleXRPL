@@ -1,4 +1,9 @@
-import type { AccountSelector, FeeIntent } from '../domain/index.js'
+import type {
+  AccountSelector,
+  FeeIntent,
+  Party,
+  ReadAccount,
+} from '../domain/index.js'
 
 /** Per-call options shared by the credential operations. */
 export interface CredentialWriteOptions {
@@ -26,8 +31,12 @@ export interface CredentialWriteOptions {
 
 /** Parameters for `Credential.issue` (issued by the source account). */
 export interface CredentialIssueParams {
-  /** The destination (holder) r-address the credential is about. */
-  readonly destination: string
+  /**
+   * The destination (holder) the credential is about: an r-address, or a
+   * Ripple Custody account or endpoint by id (`{ accountId }` /
+   * `{ endpointId }`).
+   */
+  readonly destination: Party
   /** The credential type (plain string; hex-encoded on the ledger). */
   readonly credType: string
   /** Expiration (seconds since the Ripple epoch). */
@@ -40,18 +49,23 @@ export interface CredentialIssueParams {
 export interface CredentialAcceptParams {
   /** The credential type (plain string; hex-encoded on the ledger). */
   readonly credType: string
-  /** The issuer r-address. */
-  readonly issuer: string
+  /**
+   * The issuer: an r-address, or a Ripple Custody account or endpoint by id.
+   */
+  readonly issuer: Party
 }
 
 /** Parameters for `Credential.delete` (by the issuer or the holder). */
 export interface CredentialDeleteParams {
   /** The credential type (plain string; hex-encoded on the ledger). */
   readonly credType: string
-  /** The holder r-address (set when deleting as the issuer). */
-  readonly holder?: string
-  /** The issuer r-address (set when deleting as the holder). */
-  readonly issuer?: string
+  /**
+   * The holder (set when deleting as the issuer): an r-address, or a Ripple
+   * Custody account or endpoint by id.
+   */
+  readonly holder?: Party
+  /** The issuer (set when deleting as the holder), given the same way. */
+  readonly issuer?: Party
 }
 
 /** Which side of a credential the query is from. Defaults to `holder`. */
@@ -88,7 +102,7 @@ export interface CredentialRetrieveParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Result of {@link Credential.retrieve}. */
@@ -110,7 +124,7 @@ export interface CredentialListParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Result of {@link Credential.list}: `credentials[i]` corresponds to `data[i]`. */

@@ -1,4 +1,9 @@
-import type { AccountSelector, FeeIntent } from '../domain/index.js'
+import type {
+  AccountSelector,
+  FeeIntent,
+  Party,
+  ReadAccount,
+} from '../domain/index.js'
 
 /**
  * Identifies which IOU an operation targets. Every IOU write except
@@ -108,8 +113,11 @@ export interface IOUIssueIntent {
 
 /** Parameters for {@link IOU.authorize}. */
 export interface IOUAuthorizeParams extends IOURef {
-  /** The holder's r-address being authorized. */
-  readonly holder: string
+  /**
+   * The holder being authorized: an r-address, or a Ripple Custody account or
+   * endpoint by id (`{ accountId }` / `{ endpointId }`).
+   */
+  readonly holder: Party
 }
 
 /** Output attached to an {@link IOU.authorize} result. */
@@ -120,8 +128,11 @@ export interface IOUAuthorizeIntent {
 
 /** Parameters for {@link IOU.lock} and {@link IOU.unlock}. */
 export interface IOULockParams extends IOURef {
-  /** The holder's r-address whose trust line is (un)locked. */
-  readonly holder: string
+  /**
+   * The holder whose trust line is (un)locked: an r-address, or a Ripple
+   * Custody account or endpoint by id.
+   */
+  readonly holder: Party
 }
 
 /** Output attached to an {@link IOU.lock} or {@link IOU.unlock} result. */
@@ -132,8 +143,11 @@ export interface IOULockIntent {
 
 /** Parameters for {@link IOU.clawback}. */
 export interface IOUClawbackParams extends IOURef {
-  /** The holder's r-address to claw the currency back from. */
-  readonly holder: string
+  /**
+   * The holder to claw the currency back from: an r-address, or a Ripple
+   * Custody account or endpoint by id.
+   */
+  readonly holder: Party
   /** The amount to claw back, as a decimal string. */
   readonly amount: string
 }
@@ -148,8 +162,17 @@ export interface IOUClawbackIntent {
 
 /** Parameters for {@link IOU.transfer}. */
 export interface IOUTransferParams extends IOURef {
-  /** The destination r-address. */
-  readonly to: string
+  /**
+   * The recipient: an r-address, or a Ripple Custody account or endpoint by
+   * id (`{ accountId }` / `{ endpointId }`), which only a Ripple Custody
+   * source account can resolve.
+   */
+  readonly to: Party
+  /**
+   * Destination tag for the payment. A Ripple Custody endpoint's own tag is
+   * applied when this is left out; a different value here is refused.
+   */
+  readonly destinationTag?: number
   /**
    * The amount to send, as a decimal string (e.g. `'10'`, `'0.25'`).
    *
@@ -255,7 +278,7 @@ export interface IOURetrieveParams extends IOURef {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Result of {@link IOU.retrieve}. */
@@ -279,7 +302,7 @@ export interface IOUListParams {
    *
    * @defaultValue The primary signer's account.
    */
-  readonly account?: string
+  readonly account?: ReadAccount
 }
 
 /** Result of {@link IOU.list}: `ious[i]` corresponds to `data[i]`. */

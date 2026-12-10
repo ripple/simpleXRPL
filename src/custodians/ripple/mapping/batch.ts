@@ -1,6 +1,7 @@
 import { BatchFlags, GlobalFlags } from 'xrpl'
 import type { Batch } from 'xrpl'
 
+import type { PartyRefs } from '../../../domain/index.js'
 import {
   IntentValidationError,
   SignerCapabilityError,
@@ -107,12 +108,14 @@ function asBatchInnerOperation(
  * Batch.
  *
  * @param inner - The inner transaction (carrying the inner-Batch flag).
+ * @param refs - The Custody references its addresses were resolved from.
  * @returns The Custody inner operation.
  * @throws {@link SignerCapabilityError} if Custody has no Batch operation for
  * the transaction type, or the transaction sets a field it cannot carry.
  */
 export function toBatchInnerOperation(
   inner: InnerTransaction,
+  refs?: PartyRefs,
 ): BatchInnerOperation {
   const transactor = inner.TransactionType
   if (!NATIVE_XRPL_TRANSACTORS.has(transactor)) {
@@ -134,10 +137,10 @@ export function toBatchInnerOperation(
   // have no name for, so it is cleared before mapping.
   const flags = typeof inner.Flags === 'number' ? inner.Flags : 0
   /* eslint-disable no-bitwise -- clearing one ledger flag bit; `>>> 0` keeps the result unsigned */
-  const operation = txToOperation({
-    ...inner,
-    Flags: (flags & ~GlobalFlags.tfInnerBatchTxn) >>> 0,
-  })
+  const operation = txToOperation(
+    { ...inner, Flags: (flags & ~GlobalFlags.tfInnerBatchTxn) >>> 0 },
+    refs,
+  )
   /* eslint-enable no-bitwise */
   const mapped = asBatchInnerOperation(operation)
   if (mapped === undefined) {
@@ -166,23 +169,34 @@ function requireSequence(sequence: number | undefined, owner: string): number {
   return sequence
 }
 
+/** What one entry of a Custody Batch is built from. */
+interface BatchEntryInput {
+  /** The submitting account's address. */
+  readonly submitter: string
+
+  /** The inner transaction. */
+  readonly inner: InnerTransaction
+
+  /** Whether the Batch states its sequence numbers. */
+  readonly explicit: boolean
+
+  /** The Custody references the inner transaction's addresses came from. */
+  readonly refs?: PartyRefs
+}
+
 /**
  * Build one entry of a Custody Batch: the submitter's own operation, or
  * another account's.
  *
- * @param submitter - The submitting account's address.
- * @param inner - The inner transaction.
- * @param explicit - Whether the Batch states its sequence numbers.
+ * @param entry - The submitter, the inner transaction, whether sequence
+ * numbers are stated, and the Custody references behind its addresses.
  * @returns The entry.
  * @throws {@link IntentValidationError} if another account's transaction is
  * present without explicit sequencing, or a stated sequence is missing.
  */
-function toBatchEntry(
-  submitter: string,
-  inner: InnerTransaction,
-  explicit: boolean,
-): BatchEntry {
-  const operation = toBatchInnerOperation(inner)
+function toBatchEntry(entry: BatchEntryInput): BatchEntry {
+  const { submitter, inner, explicit } = entry
+  const operation = toBatchInnerOperation(inner, entry.refs)
   if (!explicit) {
     if (inner.Account !== submitter) {
       throw new IntentValidationError(
@@ -233,6 +247,12 @@ export interface BuildBatchOperationOptions {
    * differ from the autofilled one. Co-signatures do not cover it.
    */
   readonly lastLedgerSequence?: number
+
+  /**
+   * The Custody references each inner transaction's addresses were resolved
+   * from, index-aligned with the Batch's inner transactions.
+   */
+  readonly partyRefs?: ReadonlyArray<PartyRefs | undefined>
 }
 
 /**
@@ -254,8 +274,13 @@ export function buildBatchOperation(
   return {
     type: 'Batch',
     executionMode: executionModeOf(batch),
-    entries: batch.RawTransactions.map((raw) =>
-      toBatchEntry(batch.Account, raw.RawTransaction, explicit),
+    entries: batch.RawTransactions.map((raw, index) =>
+      toBatchEntry({
+        submitter: batch.Account,
+        inner: raw.RawTransaction,
+        explicit,
+        refs: options.partyRefs?.[index],
+      }),
     ),
     batchSigners: Array.from(options.batchSigners ?? []),
     // Co-signatures do not cover the expiry, but a co-signed Batch holding

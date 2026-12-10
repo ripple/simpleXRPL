@@ -10,6 +10,7 @@ import type {
   MPTokenIssuanceSet,
 } from 'xrpl'
 
+import type { PartyRefs } from '../../../domain/index.js'
 import { SignerCapabilityError } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
@@ -32,10 +33,12 @@ function toMptIdentifier(issuanceId: string): MPTokenIdentifier {
  * Map an xrpl `MPTokenAuthorize` to Custody's native operation.
  *
  * @param tx - The `MPTokenAuthorize` transaction.
+ * @param refs - The Custody references its addresses were resolved from.
  * @returns The Custody `MPTokenAuthorize` operation.
  */
 export function mapMPTokenAuthorize(
   tx: MPTokenAuthorize,
+  refs?: PartyRefs,
 ): components['schemas']['Core_XrplOperation_MPTokenAuthorize'] {
   const unauthorize = hasFlag(
     tx.Flags,
@@ -46,7 +49,10 @@ export function mapMPTokenAuthorize(
     type: 'MPTokenAuthorize',
     tokenIdentifier: toMptIdentifier(tx.MPTokenIssuanceID),
     flags: unauthorize ? ['tfMPTUnauthorize'] : [],
-    holder: tx.Holder === undefined ? undefined : toDestination(tx.Holder),
+    holder:
+      tx.Holder === undefined
+        ? undefined
+        : toDestination(tx.Holder, refs?.Holder),
   }
 }
 
@@ -130,6 +136,7 @@ const CONFIDENTIAL_SET_FIELDS = [
  * Map an xrpl `MPTokenIssuanceSet` to Custody's native operation.
  *
  * @param tx - The `MPTokenIssuanceSet` transaction.
+ * @param refs - The Custody references its addresses were resolved from.
  * @returns The Custody `MPTokenIssuanceSet` operation.
  * @throws {@link SignerCapabilityError} if the transaction registers
  *   confidential encryption keys, which the operation cannot carry and
@@ -137,6 +144,7 @@ const CONFIDENTIAL_SET_FIELDS = [
  */
 export function mapMPTokenIssuanceSet(
   tx: MPTokenIssuanceSet,
+  refs?: PartyRefs,
 ): components['schemas']['Core_XrplOperation_MPTokenIssuanceSet'] {
   for (const field of CONFIDENTIAL_SET_FIELDS) {
     if (tx[field] !== undefined) {
@@ -154,7 +162,10 @@ export function mapMPTokenIssuanceSet(
   return {
     type: 'MPTokenIssuanceSet',
     tokenIdentifier: toMptIdentifier(tx.MPTokenIssuanceID),
-    holder: tx.Holder === undefined ? undefined : toDestination(tx.Holder),
+    holder:
+      tx.Holder === undefined
+        ? undefined
+        : toDestination(tx.Holder, refs?.Holder),
     flags,
   }
 }

@@ -7,9 +7,11 @@ the bundled spec.
 
 - [Setting up](#setting-up)
 - [Calling the Custody API](#calling-the-custody-api)
+- [Accounts and endpoints by id](#accounts-and-endpoints-by-id)
 - [XRPL transaction orders](#xrpl-transaction-orders)
 - [Waiting on intents](#waiting-on-intents)
 - [Dry runs](#dry-runs)
+- [Batch](#batch)
 - [Quarantined transfers](#quarantined-transfers)
 - [Lists, lookups, and account keys](#lists-lookups-and-account-keys)
 - [Creating an API key](#creating-an-api-key)
@@ -67,11 +69,86 @@ await custody.api.reject(intentId, { reason: 'unexpected destination' })
 `approve` and `reject` fetch the intent and sign the decision for you; the API
 user must be allowed to decide on that intent under its policy.
 
+## Accounts and endpoints by id
+
+In the methods listed below, a Ripple Custody account can name the other party
+by its Custody id instead of its address: `{ accountId }` for an account in the
+same domain, or `{ endpointId }` for an endpoint. The id is Custody's own (a
+UUID), not an alias.
+
+```ts
+await client.xrp.transfer({ to: { endpointId }, amount: '10' })
+
+await client.token.transfer(
+  { to: { accountId: holderId }, amount: units },
+  { from: { accountId: treasuryId } },
+)
+```
+
+The SDK looks the id up in Custody and builds the transaction with the address
+it stands for; the result reports that address (`result.intent.to`). Where
+Custody's own operation takes a destination, the id is sent on as well, so the
+intent Custody stores names the endpoint or account and not a bare address.
+
+The id reaches Custody on:
+
+- `to` of `xrp.transfer`, `token.transfer` and `iou.transfer`;
+- `holder` of `token.clawback`, `token.grantHolder`, `token.revokeHolder`,
+  `token.lock`, `token.unlock` and `iou.clawback`;
+- `authorize` and `unauthorize` of `account.depositPreauth`.
+
+Elsewhere Custody's operation takes an address only, so the id is looked up
+and the address is sent: `holder` of `iou.authorize`, `iou.lock` and
+`iou.unlock`, `regularKey` of `account.setRegularKey`, the parties of the
+`credential` methods, and the `credList` issuers of `domain.create` and
+`domain.setCredentials`.
+
+Every other address parameter takes an address only, including `destination`
+of `account.activate` and the confidential token methods.
+
+- **Your own accounts:** `from: { accountId }` picks the source account, and
+  `account: { accountId }` names one in a read
+  (`client.account.retrieve({ account: { accountId } })`). The account must be
+  one this client discovered.
+- **Lookups:** an account id resolves to the account's address on the source
+  account's ledger. An endpoint must be registered on that ledger too. An id
+  the domain doesn't hold, or a value that isn't a Custody id, throws
+  `IntentValidationError` before anything is proposed.
+- **Destination tags:** an endpoint can carry its own destination tag. Custody
+  does not add that tag to the payment by itself, so the SDK does: paying
+  `{ endpointId }` sets the endpoint's tag on the payment. Pass
+  `destinationTag` for any other destination. A `destinationTag` that differs
+  from the endpoint's own throws `IntentValidationError`; to send a different
+  tag, pay the address. A tagged endpoint is refused as a `regularKey`: a tag
+  marks an address many parties share, and its key would be able to sign for
+  your account.
+- **Changes after the lookup:** the SDK looks the id up when you call the
+  method, and Custody resolves it again when it builds the transaction. Once
+  the transaction is validated, the SDK compares the two. If the party or a
+  payment's destination tag differs (the endpoint was edited while the intent
+  waited for approval, say), the call throws `PartyMismatchError`. The
+  transaction is on the ledger at that point, so read it by the hash in the
+  message; don't submit again. The check runs in the call that submits: an
+  intent that was still pending when that call gave up, and that you follow
+  later with `client.intent.await`, is not checked.
+- **Retries:** a retry with the same `idempotencyKey` looks the id up again.
+  If the account or endpoint was removed since, the retry throws
+  `IntentValidationError` without reaching the original intent; follow that
+  one with `client.intent.await(intentId)`.
+- **Batch:** ids work inside `client.batch.submit` when a Ripple Custody
+  account submits the Batch, including one that other accounts co-sign. The id
+  reaches Custody for operations that act as an account of the submitting
+  custodian. For any other operation in the Batch, and for a Batch submitted
+  by another kind of signer, the id is looked up and the address is used.
+- **Other signers:** local, external (KMS/HSM) and Palisade accounts take
+  addresses only. Passing an id from one of them throws
+  `SignerCapabilityError`.
+
 ## XRPL transaction orders
 
 The verticals build an XRPL transaction for you. To send Custody's own XRPL
-operation exactly as Custody defines it — for example a `Payment` to a Custody
-`Endpoint`, or an `MPTokenIssuanceCreate` with your own flags — use
+operation exactly as Custody defines it — for example an `MPTokenIssuanceCreate`
+with your own flags, or a `Payment` with a field the verticals don't set — use
 `api.proposeTransactionOrder`. It looks up the Custody account that holds the
 sending address, fills in what Custody requires (`Priority: Low` fee and no
 memos, unless you set them), and signs and proposes the order:
@@ -405,3 +482,7 @@ proposing it again under a new one.
 
 A failed dry-run pre-flight throws a `DryRunFailedError`, carrying Custody's full
 `response`.
+
+A write that named a party [by its Custody id](#accounts-and-endpoints-by-id)
+throws a `PartyMismatchError` if the validated transaction went to a different
+party than the id resolved to when the write was called.
