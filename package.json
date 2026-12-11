@@ -88,7 +88,7 @@
     "@aws-sdk/client-secrets-manager": "^3.700.0",
     "bignumber.js": "^9.3.1",
     "canonicalize": "^2.0.0",
-    "xrpl": "^5.3.0"
+    "xrpl": "6.0.0-beta.1"
   },
   "peerDependencies": {
     "@aws-sdk/client-kms": "^3.0.0"
@@ -134,6 +134,6 @@
     "typescript-eslint": "^8.18.1"
   },
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=22.12.0"
   }
 }

@@ -152,9 +152,9 @@ async function buildWorld(funded: Funded): Promise<World> {
   }
   // The payment that creates Bob's account is validated before it returns.
   await client.xrp.transfer({ to: world.bob, amount: '30' })
-  client.account.createConfidentialKey()
-  client.account.createConfidentialKey({ account: world.alice })
-  client.account.createConfidentialKey({ account: world.bob })
+  await client.account.createConfidentialKey()
+  await client.account.createConfidentialKey({ account: world.alice })
+  await client.account.createConfidentialKey({ account: world.bob })
   return world
 }
 
@@ -170,13 +170,13 @@ describe('Token confidential MPT (live devnet)', () => {
       }
       const { client, issuer, alice, bob } = await buildWorld(funded)
       // The auditor only reads, so its account needs no funds and no signer.
-      const auditor = client.account.createConfidentialKey({
+      const auditor = await client.account.createConfidentialKey({
         account: Wallet.generate().classicAddress,
       })
       const reader = await SimpleXRPL.init({
         xrpldUrl: WS,
         ledger: new XrplLedger(WS),
-        confidentialKeys: { [auditor.account]: auditor.seed },
+        confidentialKeys: { [auditor.account]: auditor.seed as string },
       })
       try {
         // The issuance is created, then its keys are registered.

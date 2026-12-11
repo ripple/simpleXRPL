@@ -274,9 +274,9 @@ export async function confidentialWorld(
     ledger,
   })
   const keys = {
-    issuer: client.account.createConfidentialKey({ account: issuer }),
-    alice: client.account.createConfidentialKey({ account: alice }),
-    bob: client.account.createConfidentialKey({ account: bob }),
+    issuer: await client.account.createConfidentialKey({ account: issuer }),
+    alice: await client.account.createConfidentialKey({ account: alice }),
+    bob: await client.account.createConfidentialKey({ account: bob }),
   }
   ledger.issuance = {
     Issuer: issuer,

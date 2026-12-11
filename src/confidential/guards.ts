@@ -1,9 +1,11 @@
 import type { ConfidentialKeypair } from 'xrpl'
 
-import type { Account } from '../domain/index.js'
+import type { Account, ConfidentialOperation } from '../domain/index.js'
 import {
+  AccountNotFoundError,
   ConfidentialKeyError,
   IntentValidationError,
+  NoSignerError,
   SignerCapabilityError,
 } from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
@@ -17,8 +19,68 @@ import {
 import type { HoldingNode, IssuanceNode } from './ledger-state.js'
 
 /**
- * Confidential operations are built in this process and signed like any other
- * transaction, which today only the local and external (KMS/HSM) signers do.
+ * Whether an account's signer holds its confidential key and builds the
+ * transactions itself, instead of this client holding the key.
+ *
+ * @param account - The account.
+ * @returns `true` if the signer carries out confidential operations.
+ */
+export function signerHoldsKey(account: Account): boolean {
+  return account.signer.submitConfidential !== undefined
+}
+
+/**
+ * One of the client's own accounts whose signer holds its confidential key,
+ * instead of this client holding it.
+ *
+ * @param host - The client.
+ * @param address - The account's r-address.
+ * @returns The account, or `undefined` when the client has no signer for the
+ *   address or its signer leaves the key to the client.
+ * @throws Whatever resolving the account throws, other than not finding it.
+ */
+export function signerHeldAccount(
+  host: SubmissionHost,
+  address: string,
+): Account | undefined {
+  try {
+    const account = host.resolveAccount({ address })
+    return signerHoldsKey(account) ? account : undefined
+  } catch (error) {
+    // A read-only client, or an address it has no signer for.
+    if (
+      error instanceof NoSignerError ||
+      error instanceof AccountNotFoundError
+    ) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+/**
+ * Have an account's signer create the confidential key it will hold for the
+ * account.
+ *
+ * @param account - An account whose signer holds its confidential key.
+ * @returns The key's public half (33 bytes, uppercase hex).
+ * @throws {@link SignerCapabilityError} if the signer cannot create one.
+ */
+export async function provisionSignerKey(account: Account): Promise<string> {
+  const { signer, address } = account
+  if (signer.provisionConfidentialKey === undefined) {
+    throw new SignerCapabilityError(
+      `${address}'s ${signer.kind} signer holds its confidential key and ` +
+        'offers no way to create one from here.',
+    )
+  }
+  return signer.provisionConfidentialKey(account)
+}
+
+/**
+ * A confidential operation needs someone to build its proof: this process,
+ * for an account signed locally or by an external (KMS/HSM) signer, or a
+ * signer that holds the confidential key itself, as Ripple Custody does.
  *
  * @param account - The account the operation acts as.
  * @param operation - The operation's name, for the error message.
@@ -29,28 +91,69 @@ export function assertConfidentialSigner(
   operation: string,
 ): void {
   const { kind } = account.signer
-  if (kind !== 'local' && kind !== 'external') {
+  if (kind !== 'local' && kind !== 'external' && !signerHoldsKey(account)) {
     throw new SignerCapabilityError(
-      `${operation} is supported for local and external (KMS/HSM) signers ` +
-        `only; ${account.address} is a ${kind} account.`,
+      `${operation} is supported for local, external (KMS/HSM) and Ripple ` +
+        `Custody signers only; ${account.address} is a ${kind} account.`,
     )
   }
 }
 
 /**
- * The confidential key bound to an account on this client.
+ * Have the account's signer refuse an operation it could never carry out,
+ * before a merge or a lock is submitted ahead of it. A signer that leaves
+ * the building to this client has nothing to refuse here.
  *
- * @param host - The client holding the keys.
- * @param address - The account's r-address.
- * @param operation - The operation's name, for the error message.
- * @returns The keypair.
- * @throws {@link ConfidentialKeyError} if no key is bound to the account.
+ * @param account - The account the operation acts as.
+ * @param operation - The operation about to be submitted.
+ * @throws Whatever the signer refuses the operation with.
  */
-export function requireConfidentialKey(
+export function assertSignerCarries(
+  account: Account,
+  operation: ConfidentialOperation,
+): void {
+  account.signer.checkConfidential?.(operation)
+}
+
+/**
+ * The confidential key an account acts with. Its public half is always
+ * known; the keypair only when this client holds the key.
+ */
+export interface ConfidentialKeyRef {
+  /** The public key (33 bytes, uppercase hex). */
+  readonly publicKey: string
+
+  /** The keypair, absent when the account's signer holds the key. */
+  readonly keypair?: ConfidentialKeypair
+}
+
+/**
+ * The confidential key of an account: the one its signer holds, when the
+ * signer keeps confidential keys itself, else the one bound on this client.
+ *
+ * @param host - The client holding the bound keys.
+ * @param account - The account.
+ * @param operation - The operation's name, for the error message.
+ * @returns The key.
+ * @throws {@link ConfidentialKeyError} if the account has no key.
+ */
+export async function requireConfidentialKey(
   host: SubmissionHost,
-  address: string,
+  account: Account,
   operation: string,
-): ConfidentialKeypair {
+): Promise<ConfidentialKeyRef> {
+  const { address, signer } = account
+  if (signer.confidentialPublicKey !== undefined) {
+    const publicKey = await signer.confidentialPublicKey(account)
+    if (publicKey === undefined) {
+      throw new ConfidentialKeyError(
+        `${operation} needs a confidential key for ${address}, and its ` +
+          `${signer.kind} signer holds none yet. Create one with ` +
+          'account.createConfidentialKey.',
+      )
+    }
+    return { publicKey }
+  }
   const keypair = host.confidentialKeys?.get(address)
   if (keypair === undefined) {
     throw new ConfidentialKeyError(
@@ -60,33 +163,39 @@ export function requireConfidentialKey(
         'registered one needs a new key, from account.createConfidentialKey.',
     )
   }
-  return keypair
+  return { publicKey: keypair.publicKey, keypair }
 }
 
 /**
- * Check that the key bound on this client is the one the ledger has on record.
+ * Check that the key an account acts with is the one the ledger has on record.
  * Building a proof with any other key cannot succeed, and finding that out
  * the slow way means a full balance decryption first.
  *
  * @param registered - The public key on the ledger, if one is registered.
- * @param keypair - The keypair bound on this client.
+ * @param key - The key the account acts with.
  * @param owner - Whose key it is, for the error message.
  * @throws {@link ConfidentialKeyError} if the two differ.
  */
 export function assertKeyMatchesLedger(
   registered: string | undefined,
-  keypair: ConfidentialKeypair,
+  key: ConfidentialKeyRef,
   owner: string,
 ): void {
   if (
-    registered !== undefined &&
-    registered.toUpperCase() !== keypair.publicKey.toUpperCase()
+    registered === undefined ||
+    registered.toUpperCase() === key.publicKey.toUpperCase()
   ) {
-    throw new ConfidentialKeyError(
-      `The confidential key bound for ${owner} is not the one registered on ` +
-        `the ledger (${registered}). Bind the seed that key was derived from.`,
-    )
+    return
   }
+  const remedy =
+    key.keypair === undefined
+      ? "The key was registered from outside the account's signer, which " +
+        'holds a different one and cannot build proofs for this balance.'
+      : 'Bind the seed that key was derived from.'
+  throw new ConfidentialKeyError(
+    `The confidential key held for ${owner} is not the one registered on ` +
+      `the ledger (${registered}). ${remedy}`,
+  )
 }
 
 /**

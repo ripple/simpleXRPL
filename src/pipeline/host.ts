@@ -1,9 +1,10 @@
-import type { ConfidentialBatchOperation } from 'xrpl'
+import type { ConfidentialKeypair } from 'xrpl'
 
 import type { ConfidentialKeyStore } from '../confidential/keys.js'
 import type {
   Account,
   AccountSelector,
+  ConfidentialOperation,
   SubmissionResult,
 } from '../domain/index.js'
 import type { LedgerPort } from '../ports/index.js'
@@ -85,8 +86,14 @@ export interface SubmissionHost {
 
 /** A confidential token operation recorded for a Batch instead of submitted. */
 export interface QueuedConfidentialOperation {
-  /** What to build: the builder's inputs, minus the sequence number. */
-  readonly operation: ConfidentialBatchOperation
+  /** What to do: the operation, without the key that proves it. */
+  readonly operation: ConfidentialOperation
+
+  /**
+   * The account's confidential key, when this client holds it and so builds
+   * the transaction. Absent when the account's signer holds the key.
+   */
+  readonly keypair?: ConfidentialKeypair
 
   /** The resolved account the operation acts as. */
   readonly account: Account

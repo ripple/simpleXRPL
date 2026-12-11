@@ -125,12 +125,12 @@ describe('confidential keys on the client', () => {
     const client = await clientWith()
     const primary = client.primaryAddress() as string
 
-    const created = client.account.createConfidentialKey()
+    const created = await client.account.createConfidentialKey()
 
     expect(created.account).toBe(primary)
     expect(created.publicKey).toMatch(/^0[23][0-9A-F]{64}$/u)
     // The seed is all that is needed to get the same key back.
-    expect(deriveConfidentialKeypair(created.seed).publicKey).toBe(
+    expect(deriveConfidentialKeypair(created.seed as string).publicKey).toBe(
       created.publicKey,
     )
     expect(client.confidentialKeys.publicKey(primary)).toBe(created.publicKey)
@@ -139,8 +139,12 @@ describe('confidential keys on the client', () => {
   it('creates a different key on every call', async () => {
     const client = await clientWith()
 
-    const first = client.account.createConfidentialKey({ account: ALICE })
-    const second = client.account.createConfidentialKey({ account: BOB })
+    const first = await client.account.createConfidentialKey({
+      account: ALICE,
+    })
+    const second = await client.account.createConfidentialKey({
+      account: BOB,
+    })
 
     expect(first.seed).not.toBe(second.seed)
     expect(first.publicKey).not.toBe(second.publicKey)
@@ -149,9 +153,9 @@ describe('confidential keys on the client', () => {
   it('does not replace the key an account already has', async () => {
     const client = await clientWith({ [ALICE]: SEED })
 
-    expect(() =>
+    await expect(
       client.account.createConfidentialKey({ account: ALICE }),
-    ).toThrow(/already has a confidential key bound/u)
+    ).rejects.toThrow(/already has a confidential key bound/u)
     expect(client.confidentialKeys.publicKey(ALICE)).toBe(
       deriveConfidentialKeypair(SEED).publicKey,
     )

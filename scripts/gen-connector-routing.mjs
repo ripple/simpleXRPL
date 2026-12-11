@@ -70,8 +70,9 @@ const PALISADE = new Set(
 const byVertical = verticalTransactors()
 
 // The confidential MPT transactors. Their proofs are built with the
-// account's confidential key, by helpers the literal scan above doesn't see,
-// and only an account signed locally or by an external signer can send them.
+// account's confidential key, by helpers the literal scan above doesn't see.
+// The SDK builds them for an account signed locally or by an external signer;
+// Ripple Custody holds the key and builds them itself; Palisade has no path.
 const CONFIDENTIAL = new Set([
   'ConfidentialMPTClawback',
   'ConfidentialMPTConvert',
@@ -145,9 +146,9 @@ const OPERATIONS = [
   ['Account.depositPreauth', ['DepositPreauth']],
 ]
 
-// Operations that need the account's confidential key. They run only for an
-// account signed locally or by an external signer; a custodian account is
-// refused whatever its native-ops set says.
+// Operations that need the account's confidential key. Their routing does
+// not follow the native-ops sets: Ripple Custody carries them out through its
+// own key-holding path, and Palisade is refused.
 const CONFIDENTIAL_OPERATIONS = new Set([
   'Token.enableConfidential',
   'Token.convertToConfidential',
@@ -157,6 +158,7 @@ const CONFIDENTIAL_OPERATIONS = new Set([
   'Token.confidentialClawback',
 ])
 const UNSUPPORTED = 'not supported²'
+const CUSTODY_HELD_KEY = '**native**³'
 
 // Whether each custodian natively models MPT amounts. Palisade rejects every MPT
 // field (src/custodians/palisade/mapping/currency.ts throws), so an MPT-carrying
@@ -235,7 +237,9 @@ for (const name of readdirSync(join(ROOT, 'src/verticals'))) {
  * @returns {string} The rendered routing cell.
  */
 function cell(nativeSet, transactor) {
-  if (CONFIDENTIAL.has(transactor)) return UNSUPPORTED
+  if (CONFIDENTIAL.has(transactor)) {
+    return nativeSet === RIPPLE ? CUSTODY_HELD_KEY : UNSUPPORTED
+  }
   return nativeSet.has(transactor) ? '**native**' : 'raw fallback¹'
 }
 
@@ -267,7 +271,7 @@ function opCell(nativeSet, mptNative, transactors, carriesMpt) {
 const operationRows = OPERATIONS.map(
   ([operation, transactors, carriesMpt = false]) => {
     const cells = CONFIDENTIAL_OPERATIONS.has(operation)
-      ? [UNSUPPORTED, UNSUPPORTED]
+      ? [CUSTODY_HELD_KEY, UNSUPPORTED]
       : [
           opCell(RIPPLE, MPT_NATIVE.ripple, transactors, carriesMpt),
           opCell(PALISADE, MPT_NATIVE.palisade, transactors, carriesMpt),
@@ -327,11 +331,15 @@ rejected with \`SignerCapabilityError\` — use a Local account or a custodian
 that natively supports it. The raw path signs the encoded transaction and
 submits it through the shared XRPL connection.
 
-² **not supported**: the SDK builds confidential MPT transactions itself, with
-the account's confidential key where one carries a proof, and does that only
-for an account signed locally or by an external signer (KMS/HSM). On a
-custodian account the write is rejected with \`SignerCapabilityError\`, with
-or without raw signing.
+² **not supported**: a confidential MPT transaction needs the account's
+confidential key to build its proof. Palisade neither holds such a key nor can
+sign a transaction the SDK built with one, so the write is rejected with
+\`SignerCapabilityError\`, with or without raw signing.
+
+³ **native**, on pre-release Ripple Custody builds only: Custody holds the
+account's confidential key and builds the transaction, proof included, from
+the amount and the other party. No official release has these operations yet;
+there the write is rejected with \`UnsupportedInVersionError\`.
 
 ## Vertical → transactors
 
@@ -366,14 +374,18 @@ MPT — MPTs aren't DEX-tradeable — so they route purely on their \`OfferCreat
 while \`cancelOffer\` is native on Palisade but falls back to raw on Ripple
 Custody, which doesn't natively model \`OfferCancel\`.
 
-² **not supported**: the confidential MPT operations run only for an account
-signed locally or by an external signer (KMS/HSM); on a custodian account they
-are rejected with \`SignerCapabilityError\`, with or without raw signing. The
-operations that list \`ConfidentialMPTMergeInbox\` or \`MPTokenIssuanceSet\`
-first send it as a separate transaction, and only when it is needed.
-\`Token.issue\` with \`allowConfidentialBalance\` is likewise local or external
-only, and follows the create with an \`MPTokenIssuanceSet\` that registers the
-confidential keys.
+² **not supported**: the confidential MPT operations are rejected on a
+Palisade account with \`SignerCapabilityError\`, with or without raw signing.
+
+³ **native**, on pre-release Ripple Custody builds only (see the note above).
+\`Token.enableConfidential\` registers the keys of a token created with
+confidential balances allowed; turning them on for another token is rejected.
+
+The operations that list \`ConfidentialMPTMergeInbox\` or
+\`MPTokenIssuanceSet\` first send it as a separate transaction, and only when
+it is needed. \`Token.issue\` with \`allowConfidentialBalance\` routes the
+same way as these, and follows the create with an \`MPTokenIssuanceSet\` that
+registers the confidential keys.
 
 ---
 

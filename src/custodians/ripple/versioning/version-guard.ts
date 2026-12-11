@@ -129,6 +129,18 @@ export class VersionGuard {
   }
 
   /**
+   * Whether the version is known to accept a native XRPL operation type.
+   * Unlike the assertions, an unresolved version answers `false`: use this
+   * to decide what to send, not whether to send.
+   *
+   * @param operationType - The operation type.
+   * @returns `true` only when the version is resolved and has the operation.
+   */
+  public knowsXrplOperation(operationType: string): boolean {
+    return this.capabilities?.xrplOperations.has(operationType) ?? false
+  }
+
+  /**
    * Assert the version accepts an intent payload type.
    *
    * @param intentType - The payload type (e.g. `'v0_ReleaseQuarantinedTransfers'`).

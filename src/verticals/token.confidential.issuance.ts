@@ -3,7 +3,9 @@ import type { MPTokenIssuanceSet } from 'xrpl'
 
 import {
   assertConfidentialSigner,
+  requireConfidentialKey,
   requireIssuance,
+  signerHoldsKey,
 } from '../confidential/guards.js'
 import { normalizeConfidentialPublicKey } from '../confidential/keys.js'
 import {
@@ -33,29 +35,69 @@ export interface IssuanceKeys {
 }
 
 /**
+ * The issuer key to register for an issuer whose signer holds its
+ * confidential key: that key, and no other. A different one would leave the
+ * signer unable to claw back, since it builds the proof with the key it holds.
+ *
+ * @param host - The client the operation runs against.
+ * @param issuer - The issuing account.
+ * @param given - The key the caller passed, if any.
+ * @returns The key the signer holds.
+ * @throws {@link ConfidentialKeyError} if the signer holds no key yet, or the
+ *   caller passed a different one.
+ */
+async function signerHeldIssuerKey(
+  host: SubmissionHost,
+  issuer: Account,
+  given: string | undefined,
+): Promise<string> {
+  const held = await requireConfidentialKey(
+    host,
+    issuer,
+    "Registering a token's encryption keys",
+  )
+  if (
+    given !== undefined &&
+    normalizeConfidentialPublicKey(given, 'issuerEncryptionKey') !==
+      held.publicKey.toUpperCase()
+  ) {
+    throw new ConfidentialKeyError(
+      `The ${issuer.signer.kind} signer of ${issuer.address} registers the ` +
+        'confidential key it holds for the account as the issuer key. Leave ' +
+        '`issuerEncryptionKey` out.',
+    )
+  }
+  return held.publicKey
+}
+
+/**
  * Resolve the keys to register on an issuance: the issuer's defaults to the
- * confidential key bound to the issuer account, so the secret needed for
- * clawback is one this client holds; the auditor's is the caller's to supply.
+ * issuer account's own confidential key, so the secret needed for clawback
+ * is one this client, or the account's signer, holds; the auditor's is the
+ * caller's to supply.
  *
  * @param host - The client holding the bound keys.
- * @param issuer - The issuer's r-address.
+ * @param issuer - The issuing account.
  * @param keys - The keys the caller passed, if any.
  * @returns The keys, validated and in the ledger's hex form.
- * @throws {@link ConfidentialKeyError} if no issuer key is given or bound, or
- *   a key is malformed.
+ * @throws {@link ConfidentialKeyError} if no issuer key is given, bound or
+ *   held by the signer, or a key is malformed.
  */
-export function resolveIssuanceKeys(
+export async function resolveIssuanceKeys(
   host: SubmissionHost,
-  issuer: string,
+  issuer: Account,
   keys: Partial<IssuanceKeys>,
-): IssuanceKeys {
-  const issuerKey =
-    keys.issuerEncryptionKey ?? host.confidentialKeys?.publicKey(issuer)
+): Promise<IssuanceKeys> {
+  const issuerKey = signerHoldsKey(issuer)
+    ? await signerHeldIssuerKey(host, issuer, keys.issuerEncryptionKey)
+    : (keys.issuerEncryptionKey ??
+      host.confidentialKeys?.publicKey(issuer.address))
   if (issuerKey === undefined) {
     throw new ConfidentialKeyError(
       'A token with confidential balances needs an issuer encryption key. ' +
-        `Pass \`issuerEncryptionKey\`, or bind a confidential key to ${issuer} ` +
-        '(`confidentialKeys` at init, or account.createConfidentialKey).',
+        'Pass `issuerEncryptionKey`, or bind a confidential key to ' +
+        `${issuer.address} (\`confidentialKeys\` at init, or ` +
+        'account.createConfidentialKey).',
     )
   }
   return {
@@ -173,7 +215,7 @@ export async function enableConfidential(
   const { mptIssuanceId } = params
   const issuer = host.resolveAccount(options?.from)
   assertConfidentialSigner(issuer, 'Token.enableConfidential')
-  const keys = resolveIssuanceKeys(host, issuer.address, params)
+  const keys = await resolveIssuanceKeys(host, issuer, params)
   const issuance = await requireIssuance(host, mptIssuanceId)
   const allowed = assertCanRegisterKeys(issuance, issuer.address, mptIssuanceId)
   const result = await registerIssuanceKeys(host, {
@@ -199,11 +241,11 @@ export async function enableConfidential(
  *   confidential balances.
  * @throws {@link IntentValidationError} if the confidential settings conflict.
  */
-export function confidentialIssueKeys(
+export async function confidentialIssueKeys(
   host: SubmissionHost,
   issuer: Account,
   params: TokenIssueParams,
-): IssuanceKeys | undefined {
+): Promise<IssuanceKeys | undefined> {
   if (!(params.allowConfidentialBalance ?? false)) {
     if (
       params.issuerEncryptionKey !== undefined ||
@@ -223,5 +265,5 @@ export function confidentialIssueKeys(
         'drop `transferFee` or `allowConfidentialBalance`.',
     )
   }
-  return resolveIssuanceKeys(host, issuer.address, params)
+  return resolveIssuanceKeys(host, issuer, params)
 }

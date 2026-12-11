@@ -25,14 +25,18 @@ const [, alice, bob] = await client.signers[0].listAccounts()
 
 // --- Confidential keys -------------------------------------------------------
 // `createConfidentialKey` generates a key and binds it to an account on this
-// client. Nothing reaches the ledger yet. Store each `seed` like any other
-// secret: it is the only thing that can spend or read the account's
-// confidential balance, and a key registered on the ledger cannot be replaced.
-const issuerKey = client.account.createConfidentialKey()
-const aliceKey = client.account.createConfidentialKey({
+// client. (For a Ripple Custody account it has Custody create and keep the
+// key instead, and returns no seed.) Nothing reaches the ledger yet. Store
+// each `seed` like any other secret: it is the only thing that can spend or
+// read the account's confidential balance, and a key registered on the ledger
+// cannot be replaced.
+const issuerKey = await client.account.createConfidentialKey()
+const aliceKey = await client.account.createConfidentialKey({
   account: alice.address,
 })
-const bobKey = client.account.createConfidentialKey({ account: bob.address })
+const bobKey = await client.account.createConfidentialKey({
+  account: bob.address,
+})
 console.log('issuer confidential key:', issuerKey.publicKey)
 
 // Save `issuerKey.seed`, `aliceKey.seed` and `bobKey.seed` to your secret

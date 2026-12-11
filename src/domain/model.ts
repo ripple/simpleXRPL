@@ -1,4 +1,10 @@
-import type { Batch, BatchSigner, Transaction, TxResponse } from 'xrpl'
+import type {
+  Batch,
+  BatchSigner,
+  ConfidentialBatchOperation,
+  Transaction,
+  TxResponse,
+} from 'xrpl'
 
 import type { LedgerPort } from '../ports/ledger.js'
 
@@ -364,6 +370,48 @@ export interface BatchSubmitRequest {
 }
 
 /**
+ * Drop the confidential keypair from each kind of operation.
+ *
+ * @typeParam T - The operations, with their keypairs.
+ */
+type WithoutKeypair<T> = T extends unknown
+  ? Omit<T, 'holderKeypair' | 'senderKeypair' | 'issuerKeypair'>
+  : never
+
+/**
+ * A confidential token operation, described without the key that proves it:
+ * what to do, as which account, on which token. Whoever holds the account's
+ * confidential key turns it into a transaction: this process for a key bound
+ * on the client, the backend for a key it keeps itself.
+ */
+export type ConfidentialOperation = WithoutKeypair<ConfidentialBatchOperation>
+
+/**
+ * A request to carry out one confidential token operation through a backend
+ * that holds the account's confidential key (see
+ * {@link Custodian.submitConfidential}).
+ */
+export interface ConfidentialSubmitRequest {
+  /** The operation; `operation.account` is the submitting account. */
+  readonly operation: ConfidentialOperation
+
+  /** The submission context; `context.account` is the submitting account. */
+  readonly context: SubmissionContext
+}
+
+/** What a backend reports back for a confidential operation it carried out. */
+export interface ConfidentialSubmission {
+  /** The transport result of the validated transaction. */
+  readonly result: SubmissionResult
+
+  /**
+   * The transaction the backend built, as the ledger recorded it. It carries
+   * what only the key holder could work out, such as a clawback's amount.
+   */
+  readonly transaction?: Transaction
+}
+
+/**
  * A signing backend. Each implementation (local, Ripple Custody, Palisade)
  * adapts the canonical xrpl transaction to one backend's API and submission
  * flow, and is the unit of configuration on a client.
@@ -430,6 +478,41 @@ export interface Custodian {
   readonly submitBatch?: (
     request: BatchSubmitRequest,
   ) => Promise<SubmissionResult>
+
+  /**
+   * Carry out a confidential token operation and block until its transaction
+   * is validated. Present on backends that hold their accounts' confidential
+   * keys and build the proofs themselves; for the others the SDK builds the
+   * transaction with a key bound on the client and submits it like any other.
+   */
+  readonly submitConfidential?: (
+    request: ConfidentialSubmitRequest,
+  ) => Promise<ConfidentialSubmission>
+
+  /**
+   * Refuse a confidential operation this backend cannot carry out, without
+   * sending anything. An operation that runs another transaction ahead of its
+   * own (a merge, a lock) is checked with this first, so that transaction is
+   * not spent on an operation that was never going to be accepted. Present
+   * together with {@link Custodian.submitConfidential}.
+   */
+  readonly checkConfidential?: (operation: ConfidentialOperation) => void
+
+  /**
+   * The public half of the confidential key this backend holds for one of its
+   * accounts (33 bytes, uppercase hex), or `undefined` when it holds none
+   * yet. Present together with {@link Custodian.submitConfidential}.
+   */
+  readonly confidentialPublicKey?: (
+    account: Account,
+  ) => Promise<string | undefined>
+
+  /**
+   * Have this backend create a confidential key for one of its accounts, and
+   * return its public half. An account that already has one keeps it. Present
+   * together with {@link Custodian.submitConfidential}.
+   */
+  readonly provisionConfidentialKey?: (account: Account) => Promise<string>
 
   /**
    * Look up one of this custodian's own references to another party (see

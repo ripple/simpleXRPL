@@ -12,6 +12,7 @@ the bundled spec.
 - [Waiting on intents](#waiting-on-intents)
 - [Dry runs](#dry-runs)
 - [Batch](#batch)
+- [Confidential MPT balances](#confidential-mpt-balances)
 - [Quarantined transfers](#quarantined-transfers)
 - [Lists, lookups, and account keys](#lists-lookups-and-account-keys)
 - [Creating an API key](#creating-an-api-key)
@@ -264,6 +265,81 @@ approval policy as a whole.
   throws `BatchCosignError`; the Batch is then not proposed.
 - **Not covered yet:** tickets, confidential MPT operations, and auto-release of
   quarantined payments made inside a Batch.
+
+## Confidential MPT balances
+
+The [confidential token methods](../README.md#confidential-mpt-balances) work
+from a Ripple Custody account on an instance that has the confidential
+operations. No official release has them yet, only pre-release builds; on an
+instance whose version is known to lack them, each call throws
+`UnsupportedInVersionError` before anything is proposed.
+
+```ts
+// Custody creates and keeps the key; only its public half comes back.
+const { publicKey } = await client.account.createConfidentialKey()
+
+await client.token.convertToConfidential({ amount: { asset, value: '600' } })
+await client.token.confidentialTransfer({
+  to: bob,
+  amount: { asset, value: '250' },
+})
+```
+
+Custody holds the account's confidential key, reads the balances and builds
+every proof. The SDK sends only the amount and the other party, as one
+`v0_CreateTransactionOrder` intent per transaction, so each goes through the
+account's approval policy.
+
+- **Keys:** `account.createConfidentialKey` proposes a
+  `v0_ProvisionElGamalKeyPair` intent and returns the public key, with no
+  `seed`: the private half never leaves Custody. An account that already has a
+  key gets it back and nothing is proposed. If the intent waits for an
+  approval the call throws `IntentPendingError`; call it again once the intent
+  has executed, not before, since a call made while the first intent is still
+  open proposes a second one. Custody takes no key from outside:
+  `account.bindConfidentialKey` throws for a Custody account, and a
+  `confidentialKeys` entry for one is ignored.
+- **First conversion:** Custody registers an account's key on the ledger with
+  a conversion of 0. It sends a first conversion of an amount without the
+  key, and the ledger rejects that, so for an account with no key on the
+  ledger yet `token.convertToConfidential` converts 0 first and then the
+  amount: one more transaction, whose hash comes back as
+  `intent.keyRegistrationTxHash`.
+- **Issuing:** create the key for the issuer account first. `token.issue` with
+  `allowConfidentialBalance` and `token.enableConfidential` register the key
+  Custody holds as the issuer key, so leave `issuerEncryptionKey` out.
+- **Enabling later:** `token.enableConfidential` registers the keys of a token
+  that was created with `allowConfidentialBalance`. Turning confidential
+  balances on for a token created without them throws `SignerCapabilityError`:
+  the pre-release builds accept that order and then never broadcast it.
+- **Merging:** only the key can tell an emptied inbox from a full one, so
+  `confidentialTransfer` and `convertToPublic` merge first whenever the ledger
+  has an inbox value for the account, which is one more transaction. Pass
+  `mergeFirst: false` when you know there is nothing to merge, and when you
+  retry a call whose merge already went through: the idempotency key covers
+  the operation itself, not the merge ahead of it.
+- **No checks on the amount:** the SDK can't see a Custody account's balance,
+  so an amount larger than the balance is not caught before it is proposed,
+  and neither is a clawback of a holder with nothing to take, unless the
+  token has no confidential balance outstanding at all. How Custody reports
+  such a failure has not been confirmed on the pre-release builds.
+- **Clawback:** the amount burned is read from the validated transaction and
+  returned in `intent.amount`. The holder is locked first, as for any signer
+  (`lockHolderFirst`), and stays locked if the clawback then fails; unlock
+  with `token.unlock`.
+- **Reading balances:** `token.retrieveConfidentialBalance` returns the
+  ciphertexts in `data.raw`. It decrypts nothing for a Custody account, since
+  the key stays in Custody.
+- **Destinations:** `to` and `holder` take an XRPL address, and a confidential
+  transfer can't carry a `destinationTag`.
+- **Timing:** on the pre-release builds a transaction that carries a proof
+  took about a minute to land, and the others about half that. A confidential
+  operation therefore waits at least five minutes, or `defaultTimeoutMs` if
+  that is longer. A call that runs out of time throws `IntentPendingError`
+  and the intent carries on. If a merge or a lock had already landed by then,
+  the error is a `MultiStepFailureError` with the `IntentPendingError` in
+  `failed.error` and the landed step in `committed`.
+- **Not covered yet:** confidential operations inside `batch.submit`.
 
 ## Quarantined transfers
 

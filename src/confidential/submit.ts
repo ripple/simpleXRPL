@@ -1,7 +1,19 @@
-import type { ConfidentialBatchOperation, SubmittableTransaction } from 'xrpl'
+import type {
+  ConfidentialBatchOperation,
+  ConfidentialKeypair,
+  Transaction,
+} from 'xrpl'
 
-import type { SubmissionResult } from '../domain/index.js'
-import { IntentValidationError } from '../errors.js'
+import type {
+  ConfidentialOperation,
+  SubmissionResult,
+} from '../domain/index.js'
+import {
+  ConfidentialKeyError,
+  IntentValidationError,
+  SignerCapabilityError,
+} from '../errors.js'
+import { uuidV7 } from '../ids/index.js'
 import type {
   ConfidentialSubmitOptions,
   QueuedConfidentialOperation,
@@ -16,6 +28,7 @@ import {
   buildConvertBack,
   buildSend,
 } from './build.js'
+import { signerHoldsKey } from './guards.js'
 
 /** What became of a confidential operation handed to {@link submitConfidential}. */
 export interface ConfidentialOutcome {
@@ -23,10 +36,12 @@ export interface ConfidentialOutcome {
   readonly result: SubmissionResult
 
   /**
-   * The transaction that was built and submitted. `undefined` when the
-   * operation was queued for a Batch, where it is built later.
+   * The transaction that was built and submitted: by this client, or by the
+   * account's signer when it holds the key, in which case this is what the
+   * ledger recorded. `undefined` when the operation was queued for a Batch,
+   * where it is built later.
    */
-  readonly transaction?: SubmittableTransaction
+  readonly transaction?: Transaction
 }
 
 /**
@@ -61,17 +76,51 @@ export function assertNoExtraStepInBatch(
 }
 
 /**
+ * Attach the key that proves an operation, giving the transaction builders'
+ * input. A merge carries no proof and needs no key.
+ *
+ * @param operation - The operation.
+ * @param keypair - The account's confidential key, if this client holds it.
+ * @returns The operation with its key.
+ * @throws {@link ConfidentialKeyError} if a key is needed and none was given.
+ */
+export function withKeypair(
+  operation: ConfidentialOperation,
+  keypair: ConfidentialKeypair | undefined,
+): ConfidentialBatchOperation {
+  if (operation.operation === 'mergeInbox') {
+    return operation
+  }
+  if (keypair === undefined) {
+    throw new ConfidentialKeyError(
+      `No confidential key is bound on this client for ${operation.account}.`,
+    )
+  }
+  switch (operation.operation) {
+    case 'convert':
+      return { ...operation, holderKeypair: keypair }
+    case 'convertBack':
+      return { ...operation, holderKeypair: keypair }
+    case 'send':
+      return { ...operation, senderKeypair: keypair }
+    case 'clawback':
+    default:
+      return { ...operation, issuerKeypair: keypair }
+  }
+}
+
+/**
  * Build the transaction of one confidential operation against the ledger as
  * it is now. The proof-carrying ones come back with `Sequence` already set.
  *
  * @param ledger - The ledger connection to read state through.
- * @param operation - The operation.
+ * @param operation - The operation, with the key that proves it.
  * @returns The unsigned transaction.
  */
 async function buildOperation(
   ledger: LedgerPort,
   operation: ConfidentialBatchOperation,
-): Promise<SubmittableTransaction> {
+): Promise<Transaction> {
   switch (operation.operation) {
     case 'convert':
       return buildConvert(ledger, operation)
@@ -93,21 +142,76 @@ async function buildOperation(
 }
 
 /**
+ * Hand a confidential operation to the signer that holds the account's
+ * confidential key, which builds, signs and submits the transaction.
+ *
+ * @param host - The client the operation runs against.
+ * @param queued - The operation, its account and the caller's options.
+ * @returns The result, with the transaction as the ledger recorded it.
+ * @throws {@link SignerCapabilityError} if the signer cannot do that.
+ */
+async function submitThroughSigner(
+  host: SubmissionHost,
+  queued: QueuedConfidentialOperation,
+): Promise<ConfidentialOutcome> {
+  const { account, operation, options } = queued
+  const idempotencyKey = options?.idempotencyKey ?? uuidV7()
+  const submission = await account.signer.submitConfidential?.({
+    operation,
+    context: {
+      account,
+      ledger: host.ledger,
+      fee: options?.fee,
+      dryRun: options?.dryRun,
+      idempotencyKey,
+    },
+  })
+  if (submission === undefined) {
+    throw new SignerCapabilityError(
+      `${account.address}'s signer cannot carry out confidential operations.`,
+    )
+  }
+  return {
+    result: { ...submission.result, idempotencyKey },
+    transaction: submission.transaction,
+  }
+}
+
+/**
  * Carry out one confidential operation: build its transaction and submit it,
- * or, inside a `batch.submit` callback, queue it for the Batch to build.
+ * or hand it to the signer when that holds the account's confidential key.
+ * Inside a `batch.submit` callback the operation is queued for the Batch to
+ * build instead.
  *
  * @param host - The client the operation runs against.
  * @param queued - The operation, its account and the caller's options.
  * @returns The result, with the transaction when one was submitted.
+ * @throws {@link SignerCapabilityError} for an operation queued for a Batch
+ *   whose account's signer holds the key: such a Batch is not supported.
  */
 export async function submitConfidential(
   host: SubmissionHost,
   queued: QueuedConfidentialOperation,
 ): Promise<ConfidentialOutcome> {
+  const custodial = signerHoldsKey(queued.account)
   if (host.captureConfidential !== undefined) {
+    if (custodial) {
+      throw new SignerCapabilityError(
+        'A confidential token operation cannot go in a Batch for ' +
+          `${queued.account.address}: its ${queued.account.signer.kind} ` +
+          'signer holds the confidential key and builds each proof itself. ' +
+          'Submit the operation on its own.',
+      )
+    }
     return { result: host.captureConfidential(queued) }
   }
-  const transaction = await buildOperation(host.ledger, queued.operation)
+  if (custodial) {
+    return submitThroughSigner(host, queued)
+  }
+  const transaction = await buildOperation(
+    host.ledger,
+    withKeypair(queued.operation, queued.keypair),
+  )
   const result = await submitTransaction(host, {
     ...queued.options,
     transaction,

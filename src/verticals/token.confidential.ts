@@ -1,21 +1,22 @@
 import { MPTokenIssuanceSetFlags } from 'xrpl'
-import type { ConfidentialKeypair, MPTokenIssuanceSet } from 'xrpl'
+import type { MPTokenIssuanceSet } from 'xrpl'
 
 import { encryptsZero } from '../confidential/build.js'
 import {
   assertConfidentialSigner,
   assertKeyMatchesLedger,
   assertNotIssuer,
+  assertSignerCarries,
   requireConfidentialHolding,
   requireConfidentialIssuance,
   requireConfidentialKey,
   requireHolding,
 } from '../confidential/guards.js'
+import type { ConfidentialKeyRef } from '../confidential/guards.js'
 import {
   committedBefore,
   mergeInboxFirst,
   mptBaseUnits,
-  resolveHolder,
   resolveSpender,
 } from '../confidential/holder.js'
 import type { Spender } from '../confidential/holder.js'
@@ -33,7 +34,11 @@ import {
   submitConfidential,
   submitOptions,
 } from '../confidential/submit.js'
-import type { Account, SubmissionResult } from '../domain/index.js'
+import type {
+  Account,
+  ConfidentialOperation,
+  SubmissionResult,
+} from '../domain/index.js'
 import { IntentValidationError } from '../errors.js'
 import { continueMultiStep } from '../orchestration/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
@@ -44,55 +49,11 @@ import type {
   TokenConfidentialClawbackParams,
   TokenConfidentialTransferIntent,
   TokenConfidentialTransferParams,
-  TokenConvertToConfidentialIntent,
-  TokenConvertToConfidentialParams,
   TokenConvertToPublicIntent,
   TokenConvertToPublicParams,
   TokenMergeInboxParams,
 } from './token.confidential.types.js'
 import type { TokenWriteOptions } from './token.types.js'
-
-/**
- * Move part of an account's public balance of a token into its confidential
- * balance. See {@link Token.convertToConfidential}.
- *
- * @param host - The client the operation runs against.
- * @param params - The amount to convert.
- * @param options - Source account and idempotency key.
- * @returns The submission result.
- */
-export async function convertToConfidential(
-  host: SubmissionHost,
-  params: TokenConvertToConfidentialParams,
-  options?: TokenWriteOptions,
-): Promise<SubmissionResult<TokenConvertToConfidentialIntent>> {
-  const operation = 'Token.convertToConfidential'
-  const { mptIssuanceId, baseUnits } = mptBaseUnits(params.amount, operation)
-  const { account, keypair } = await resolveHolder(host, operation, {
-    from: options?.from,
-    mptIssuanceId,
-  })
-  const holding = await requireHolding(host, mptIssuanceId, account.address)
-  assertKeyMatchesLedger(holding.HolderEncryptionKey, keypair, account.address)
-  const { result, transaction } = await submitConfidential(host, {
-    operation: {
-      operation: 'convert',
-      account: account.address,
-      amount: baseUnits,
-      holderKeypair: keypair,
-      mptIssuanceID: mptIssuanceId,
-    },
-    account,
-    options: submitOptions(options),
-  })
-  return withIntent(result, {
-    mptIssuanceId,
-    amount: params.amount.value,
-    keyRegistered:
-      transaction?.TransactionType === 'ConfidentialMPTConvert' &&
-      transaction.HolderEncryptionKey !== undefined,
-  })
-}
 
 /**
  * Fold an account's received confidential funds into its spendable balance.
@@ -180,21 +141,24 @@ export async function confidentialTransfer(
     mptIssuanceId,
   })
   await assertCanReceive(host, spender, params.to)
+  const send: ConfidentialOperation = {
+    operation: 'send',
+    account: spender.account.address,
+    destination: params.to,
+    amount: baseUnits,
+    mptIssuanceID: mptIssuanceId,
+    destinationTag: params.destinationTag,
+  }
+  // Checked here so a merge is not submitted ahead of a refusal.
+  assertSignerCarries(spender.account, send)
   const merge = await mergeInboxFirst(host, spender, {
     mergeFirst: params.mergeFirst,
     options,
   })
   const { result } = await continueMultiStep(committedBefore(merge), async () =>
     submitConfidential(host, {
-      operation: {
-        operation: 'send',
-        account: spender.account.address,
-        destination: params.to,
-        amount: baseUnits,
-        senderKeypair: spender.keypair,
-        mptIssuanceID: mptIssuanceId,
-        destinationTag: params.destinationTag,
-      },
+      operation: send,
+      keypair: spender.key.keypair,
       account: spender.account,
       options: submitOptions(options),
     }),
@@ -231,19 +195,21 @@ export async function convertToPublic(
     from: options?.from,
     mptIssuanceId,
   })
+  const convertBack: ConfidentialOperation = {
+    operation: 'convertBack',
+    account: spender.account.address,
+    amount: baseUnits,
+    mptIssuanceID: mptIssuanceId,
+  }
+  assertSignerCarries(spender.account, convertBack)
   const merge = await mergeInboxFirst(host, spender, {
     mergeFirst: params.mergeFirst,
     options,
   })
   const { result } = await continueMultiStep(committedBefore(merge), async () =>
     submitConfidential(host, {
-      operation: {
-        operation: 'convertBack',
-        account: spender.account.address,
-        amount: baseUnits,
-        holderKeypair: spender.keypair,
-        mptIssuanceID: mptIssuanceId,
-      },
+      operation: convertBack,
+      keypair: spender.key.keypair,
       account: spender.account,
       options: submitOptions(options),
     }),
@@ -258,7 +224,7 @@ export async function convertToPublic(
 /** An issuer about to claw back a holder's confidential balance. */
 interface ClawbackContext {
   readonly issuer: Account
-  readonly keypair: ConfidentialKeypair
+  readonly key: ConfidentialKeyRef
   readonly issuance: IssuanceNode
   readonly holding: HoldingNode
   readonly options?: TokenWriteOptions
@@ -283,7 +249,7 @@ async function resolveClawback(
   const { mptIssuanceId, holder } = params
   const issuer = host.resolveAccount(options?.from)
   assertConfidentialSigner(issuer, operation)
-  const keypair = requireConfidentialKey(host, issuer.address, operation)
+  const key = await requireConfidentialKey(host, issuer, operation)
   const issuance = await requireConfidentialIssuance(host, mptIssuanceId)
   if (issuance.Issuer !== issuer.address) {
     throw new IntentValidationError(
@@ -296,15 +262,38 @@ async function resolveClawback(
         'so its balances cannot be clawed back.',
     )
   }
-  assertKeyMatchesLedger(issuance.IssuerEncryptionKey, keypair, issuer.address)
+  assertKeyMatchesLedger(issuance.IssuerEncryptionKey, key, issuer.address)
   const holding = await requireConfidentialHolding(host, mptIssuanceId, holder)
-  if (await encryptsZero(holding.IssuerEncryptedBalance, keypair.privateKey)) {
+  if (await hasNothingToClawBack({ key, issuance, holding })) {
     throw new IntentValidationError(
       `${holder} has no confidential balance of MPT issuance ` +
         `${mptIssuanceId} to claw back.`,
     )
   }
-  return { issuer, keypair, issuance, holding, options }
+  return { issuer, key, issuance, holding, options }
+}
+
+/**
+ * Whether a holder's confidential balance is known to be zero. Only the key
+ * can tell a zero balance from any other, so when the issuer's signer holds
+ * it the one case this client can see is a token with no confidential
+ * balance outstanding at all; the signer finds out the rest as it builds the
+ * transaction.
+ *
+ * @param context - The issuer's key, the issuance and the holder's holding.
+ * @returns `true` if a clawback would have nothing to take.
+ */
+async function hasNothingToClawBack(
+  context: Pick<ClawbackContext, 'key' | 'issuance' | 'holding'>,
+): Promise<boolean> {
+  const { key, issuance, holding } = context
+  if (BigInt(issuance.ConfidentialOutstandingAmount ?? '0') === BigInt(0)) {
+    return true
+  }
+  return (
+    key.keypair !== undefined &&
+    encryptsZero(holding.IssuerEncryptedBalance, key.keypair.privateKey)
+  )
 }
 
 /**
@@ -375,18 +364,21 @@ export async function confidentialClawback(
 ): Promise<SubmissionResult<TokenConfidentialClawbackIntent>> {
   const { mptIssuanceId, holder } = params
   const context = await resolveClawback(host, params, options)
+  const clawback: ConfidentialOperation = {
+    operation: 'clawback',
+    account: context.issuer.address,
+    holder,
+    mptIssuanceID: mptIssuanceId,
+  }
+  // Checked here so the holder is not locked ahead of a refusal.
+  assertSignerCarries(context.issuer, clawback)
   const lock = await lockHolderFirst(host, params, context)
   const { result, transaction } = await continueMultiStep(
     committedBefore(lock),
     async () =>
       submitConfidential(host, {
-        operation: {
-          operation: 'clawback',
-          account: context.issuer.address,
-          holder,
-          issuerKeypair: context.keypair,
-          mptIssuanceID: mptIssuanceId,
-        },
+        operation: clawback,
+        keypair: context.key.keypair,
         account: context.issuer,
         options: submitOptions(options),
       }),

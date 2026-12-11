@@ -220,7 +220,7 @@ describe('confidential operations in batch.submit', () => {
     // The amount is encrypted to the key Bob's conversion registers.
     const crypto = await loadMptCrypto()
     const bobKeypair = world.client.confidentialKeys.get(world.bob)
-    const received = await crypto.decryptAmount(
+    const received = await crypto.decryptAmountBounded(
       (send as ConfidentialMPTSend).DestinationEncryptedAmount,
       bobKeypair?.privateKey as string,
       BigInt(1000),

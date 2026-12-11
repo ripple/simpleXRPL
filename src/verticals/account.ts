@@ -5,6 +5,10 @@ import type { AccountSet, DepositPreauth, Payment, SetRegularKey } from 'xrpl'
 import { toDrops } from '../amount/amount.js'
 import { listBatches } from '../batch/history.js'
 import type { BatchListParams, BatchListResult } from '../batch/types.js'
+import {
+  provisionSignerKey,
+  signerHeldAccount,
+} from '../confidential/guards.js'
 import { generateConfidentialSeed } from '../confidential/keys.js'
 import type {
   ConfidentialKeyCredentials,
@@ -102,27 +106,40 @@ export class AccountVertical {
   }
 
   /**
-   * Generate a new confidential key for an account and bind it on this client
-   * so the account can use confidential token balances right away. Nothing is
-   * written to the ledger: the public key is registered by the account's
-   * first `token.convertToConfidential`, or by `token.issue` /
-   * `token.enableConfidential` when the account is an issuer.
+   * Create a confidential key for an account, so it can use confidential
+   * token balances. Nothing is written to the ledger: the public key is
+   * registered by the account's first `token.convertToConfidential`, or by
+   * `token.issue` / `token.enableConfidential` when the account is an issuer.
    *
-   * A confidential key is separate from the account's signing key and lives
-   * in this process whichever signer the account uses. Store the returned
-   * `seed` securely and pass it back at the next start (`confidentialKeys` at
-   * init, or `bindConfidentialKey`): it is the only thing that can spend or
-   * read the account's confidential balances, and a key registered on the
-   * ledger cannot be replaced.
+   * A confidential key is separate from the account's signing key. Who holds
+   * it depends on the account's signer:
+   *
+   * - **Local and external (KMS/HSM) signers:** the key is generated and
+   *   bound on this client. Store the returned `seed` securely and pass it
+   *   back at the next start (`confidentialKeys` at init, or
+   *   `bindConfidentialKey`): it is the only thing that can spend or read the
+   *   account's confidential balances, and a key registered on the ledger
+   *   cannot be replaced.
+   * - **Ripple Custody:** Custody creates and keeps the key, through a
+   *   governed intent that may wait for an approval. No `seed` is returned.
+   *   An account that already has a key gets that key back.
    *
    * @param params - The account (default: the primary signer's account).
-   * @returns The account, the key's public half, and its seed.
-   * @throws {@link ConfidentialKeyError} if the account already has a key bound.
+   * @returns The account, the key's public half, and its seed when this
+   *   client holds the key.
+   * @throws {@link ConfidentialKeyError} if the account already has a key
+   *   bound on this client.
+   * @throws {@link IntentPendingError} if Ripple Custody's intent is still
+   *   waiting for an approval; call again once it has executed.
    */
-  public createConfidentialKey(
+  public async createConfidentialKey(
     params?: CreateConfidentialKeyParams,
-  ): ConfidentialKeyCredentials {
+  ): Promise<ConfidentialKeyCredentials> {
     const account = readAccountAddress(this.host, params?.account)
+    const custodial = signerHeldAccount(this.host, account)
+    if (custodial !== undefined) {
+      return { account, publicKey: await provisionSignerKey(custodial) }
+    }
     const keys = confidentialKeysOf(this.host)
     if (keys.get(account) !== undefined) {
       throw new ConfidentialKeyError(
@@ -143,13 +160,22 @@ export class AccountVertical {
    *
    * @param params - The seed and the account (default: the primary signer's).
    * @returns The account and the key's public half.
-   * @throws {@link ConfidentialKeyError} if the seed is invalid, or the account
-   *   already has a different key bound.
+   * @throws {@link ConfidentialKeyError} if the seed is invalid, the account
+   *   already has a different key bound, or the account's signer holds its
+   *   confidential key itself, as Ripple Custody does.
    */
   public bindConfidentialKey(
     params: BindConfidentialKeyParams,
   ): BoundConfidentialKey {
     const account = readAccountAddress(this.host, params.account)
+    const custodial = signerHeldAccount(this.host, account)
+    if (custodial !== undefined) {
+      throw new ConfidentialKeyError(
+        `Account ${account} is held by a ${custodial.signer.kind} signer, ` +
+          'which keeps the confidential key itself and takes none from ' +
+          'outside. Create the key with account.createConfidentialKey.',
+      )
+    }
     return {
       account,
       publicKey: confidentialKeysOf(this.host).bind(account, params.seed),
