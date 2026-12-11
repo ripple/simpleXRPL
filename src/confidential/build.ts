@@ -136,8 +136,10 @@ export async function buildClawback(
 }
 
 /**
- * Whether a ciphertext encrypts zero. Decryption searches every amount up to
- * a bound, so a bound of zero answers this one question at no cost.
+ * Whether a ciphertext encrypts zero. Decryption only finds amounts up to a
+ * bound, so a bound of zero answers this one question without a search. It
+ * is quickest on a ciphertext that does encrypt zero; any other takes up to
+ * about a second.
  *
  * @param ciphertext - The ciphertext, or `undefined` when the field is unset.
  * @param privateKey - The private key the ciphertext is encrypted under.
@@ -152,7 +154,7 @@ export async function encryptsZero(
   }
   const crypto = await loadMptCrypto()
   try {
-    await crypto.decryptAmount(ciphertext, privateKey, BigInt(0))
+    await crypto.decryptAmountBounded(ciphertext, privateKey, BigInt(0))
     return true
   } catch {
     return false
@@ -162,8 +164,10 @@ export async function encryptsZero(
 /**
  * Decrypt a ciphertext to its amount.
  *
- * The search runs over every amount from zero to `bound`, and its duration
- * grows with `bound` whatever the amount turns out to be.
+ * The search needs a lookup table, built on first use and kept for the life
+ * of the process. A `bound` below 2^24 uses a table that builds in a fraction
+ * of a second; a larger one uses a table that takes tens of seconds to build.
+ * Both the build and the search block the thread they run on.
  *
  * @param ciphertext - The ciphertext.
  * @param privateKey - The private key the ciphertext is encrypted under.
@@ -178,7 +182,7 @@ export async function decryptAmount(
 ): Promise<bigint> {
   const crypto = await loadMptCrypto()
   try {
-    return await crypto.decryptAmount(ciphertext, privateKey, bound)
+    return await crypto.decryptAmountBounded(ciphertext, privateKey, bound)
   } catch (error) {
     throw new IntentValidationError(
       'Could not decrypt the confidential balance with the bound key.',

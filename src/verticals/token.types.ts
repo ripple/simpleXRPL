@@ -132,7 +132,8 @@ export interface TokenIssueParams {
    * and send are encrypted on the ledger. This is the issuer's permission;
    * each holder opts in with `Token.convertToConfidential`. The issuer itself
    * cannot hold a confidential balance of its own token. Cannot be combined
-   * with a `transferFee`. Local and external (KMS/HSM) signers only.
+   * with a `transferFee`. For accounts signed locally, by an external
+   * (KMS/HSM) signer, or by Ripple Custody.
    *
    * When `true`, `issue` submits a second transaction that registers the
    * encryption keys below.
@@ -146,7 +147,8 @@ export interface TokenIssueParams {
    * and `Token.confidentialClawback` needs the matching secret. It cannot be
    * replaced once registered.
    *
-   * @defaultValue The confidential key bound to the issuer account on this client.
+   * @defaultValue The issuer account's confidential key: the one bound on
+   * this client, or the one Ripple Custody holds for the account.
    */
   readonly issuerEncryptionKey?: string
   /**

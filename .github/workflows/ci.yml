@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        node-version: [20.x, 22.x, 24.x]
+        node-version: [22.x, 24.x]
     steps:
       - uses: actions/checkout@v4
       - name: Use Node.js ${{ matrix.node-version }}
@@ -102,7 +102,9 @@ jobs:
       github.ref == 'refs/heads/main' ||
       startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The suites run one after another, and a governed Custody transaction
+    # takes half a minute to a minute to land.
+    timeout-minutes: 40
     permissions:
       # Required to mint the OIDC token that the AWS role assumption below
       # exchanges for short-lived credentials. `contents: read` is otherwise the
@@ -142,7 +144,7 @@ jobs:
           RIPPLE_CUSTODY_DOMAIN_ID: ${{ secrets.RIPPLE_CUSTODY_DOMAIN_ID }}
           RIPPLE_CUSTODY_PRIMARY_ADDRESS: ${{ secrets.RIPPLE_CUSTODY_PRIMARY_ADDRESS }}
           # A pre-release Custody build, for features no official release has
-          # yet (Batch). It has its own instance, accounts and XRPL network.
+          # yet (Batch, confidential MPT). It has its own instance, accounts and XRPL network.
           RIPPLE_CUSTODY_DEVBOX_GATEWAY_URL: ${{ secrets.RIPPLE_CUSTODY_DEVBOX_GATEWAY_URL }}
           RIPPLE_CUSTODY_DEVBOX_AUTH_SIGNING_KEY: ${{ secrets.RIPPLE_CUSTODY_DEVBOX_AUTH_SIGNING_KEY }}
           RIPPLE_CUSTODY_DEVBOX_AUTH_TOKEN_URL: ${{ secrets.RIPPLE_CUSTODY_DEVBOX_AUTH_TOKEN_URL }}

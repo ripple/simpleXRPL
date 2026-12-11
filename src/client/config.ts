@@ -25,8 +25,10 @@ export interface SimpleXRPLConfig {
   /**
    * Confidential key seeds by account r-address, for accounts that use
    * confidential token balances. A confidential key is separate from the
-   * account's signing key, and is held in this process whichever signer the
-   * account uses. Generate one with `account.createConfidentialKey`.
+   * account's signing key, and is held in this process for an account signed
+   * locally or by an external (KMS/HSM) signer. Generate one with
+   * `account.createConfidentialKey`. A Ripple Custody account needs no entry:
+   * Custody keeps that account's key itself.
    */
   readonly confidentialKeys?: Readonly<Record<string, string>>
 

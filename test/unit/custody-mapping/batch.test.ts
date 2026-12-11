@@ -119,7 +119,7 @@ describe('toBatchInnerOperation', () => {
       } as Inner
 
       expect(() => toBatchInnerOperation(registration)).toThrow(
-        new RegExp(`MPTokenIssuanceSet\\.${field}`, 'u'),
+        /MPTokenIssuanceSet that sets a token up for confidential balances/u,
       )
     },
   )

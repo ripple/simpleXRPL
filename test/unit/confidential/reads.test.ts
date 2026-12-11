@@ -87,7 +87,7 @@ describe('Token.retrieveConfidentialBalance', () => {
       inbox: BigInt(200),
     })
     const reader = await readerOf(world, {
-      [world.issuer]: world.keys.issuer.seed,
+      [world.issuer]: world.keys.issuer.seed as string,
     })
 
     const { data } = await reader.token.retrieveConfidentialBalance({
@@ -111,7 +111,9 @@ describe('Token.retrieveConfidentialBalance', () => {
       inbox: BigInt(2),
     })
     // The auditor's key is bound to the auditor's own address; it signs nothing.
-    const reader = await readerOf(world, { [auditor.account]: auditor.seed })
+    const reader = await readerOf(world, {
+      [auditor.account]: auditor.seed as string,
+    })
 
     const { data } = await reader.token.retrieveConfidentialBalance({
       mptIssuanceId: world.mptIssuanceId,

@@ -14,6 +14,7 @@ import type { PartyRefs } from '../../../domain/index.js'
 import { SignerCapabilityError } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
+import { toCustodyPublicKey } from './confidential.js'
 import { toDestination } from './destination.js'
 import { collectFlags, hasFlag } from './flags.js'
 
@@ -76,6 +77,13 @@ const MPT_ISSUANCE_CREATE_FLAGS: ReadonlyArray<
     components['schemas']['Core_Xrpl_MPTokenIssuanceCreateFlag'],
   ]
 > = [
+  // Accepted by pre-release Custody builds only, which emit it ahead of the
+  // others (observed December 2026, with the five flags that follow
+  // `tfMPTCanTransfer` here minus `tfMPTRequireAuth`).
+  [
+    MPTokenIssuanceCreateFlags.tfMPTCanHoldConfidentialBalance,
+    'tfMPTCanConfidentialAmount',
+  ],
   [MPTokenIssuanceCreateFlags.tfMPTCanTransfer, 'tfMPTCanTransfer'],
   [MPTokenIssuanceCreateFlags.tfMPTCanLock, 'tfMPTCanLock'],
   [MPTokenIssuanceCreateFlags.tfMPTRequireAuth, 'tfMPTRequireAuth'],
@@ -86,7 +94,8 @@ const MPT_ISSUANCE_CREATE_FLAGS: ReadonlyArray<
 
 /**
  * Map an xrpl `MPTokenIssuanceCreate` to Custody's native operation.
- * Custody models all 6 xrpl flags — no coverage gap here.
+ * Custody models the six long-standing xrpl flags, plus the one that allows
+ * confidential balances under its own name for it.
  *
  * @param tx - The `MPTokenIssuanceCreate` transaction.
  * @returns The Custody `MPTokenIssuanceCreate` operation.
@@ -124,36 +133,34 @@ export function mapMPTokenIssuanceDestroy(
 }
 
 /**
- * The `MPTokenIssuanceSet` fields that set a token up for confidential
- * balances. Custody's operation has nowhere to put them.
- */
-const CONFIDENTIAL_SET_FIELDS = [
-  'IssuerEncryptionKey',
-  'AuditorEncryptionKey',
-] as const
-
-/**
- * Map an xrpl `MPTokenIssuanceSet` to Custody's native operation.
+ * Map an xrpl `MPTokenIssuanceSet` to Custody's native operation, including
+ * the encryption keys that set a token up for confidential balances.
  *
  * @param tx - The `MPTokenIssuanceSet` transaction.
  * @param refs - The Custody references its addresses were resolved from.
  * @returns The Custody `MPTokenIssuanceSet` operation.
- * @throws {@link SignerCapabilityError} if the transaction registers
- *   confidential encryption keys, which the operation cannot carry and
- *   would otherwise be left out of what Custody builds and signs.
+ * @throws {@link SignerCapabilityError} if the transaction turns confidential
+ *   balances on for an existing token: pre-release Custody builds accept
+ *   that and then never broadcast it, which blocks the account's later
+ *   transactions.
  */
 export function mapMPTokenIssuanceSet(
   tx: MPTokenIssuanceSet,
   refs?: PartyRefs,
 ): components['schemas']['Core_XrplOperation_MPTokenIssuanceSet'] {
-  for (const field of CONFIDENTIAL_SET_FIELDS) {
-    if (tx[field] !== undefined) {
-      throw new SignerCapabilityError(
-        `Ripple Custody cannot carry MPTokenIssuanceSet.${field}: it has no ` +
-          "operation for a token's confidential settings. Submit it from an " +
-          'account held by a local or external (KMS/HSM) signer.',
-      )
-    }
+  if (
+    hasFlag(
+      tx.Flags,
+      MPTokenIssuanceSetFlags.tfMPTSetCanHoldConfidentialBalance,
+      'tfMPTSetCanHoldConfidentialBalance',
+    )
+  ) {
+    throw new SignerCapabilityError(
+      'Ripple Custody cannot turn confidential balances on for a token ' +
+        'that was created without them. Create the token with ' +
+        '`allowConfidentialBalance: true`, or submit this from an account ' +
+        'held by a local or external (KMS/HSM) signer.',
+    )
   }
   const flags = collectFlags(tx.Flags, [
     [MPTokenIssuanceSetFlags.tfMPTLock, 'tfMPTLock'],
@@ -167,5 +174,32 @@ export function mapMPTokenIssuanceSet(
         ? undefined
         : toDestination(tx.Holder, refs?.Holder),
     flags,
+    ...confidentialKeyFields(tx),
+  }
+}
+
+/**
+ * The confidential encryption keys an `MPTokenIssuanceSet` registers, as
+ * Custody's operation carries them. A registration also sends an empty
+ * `mutableFlags` list, which Custody requires beside the keys.
+ *
+ * @param tx - The `MPTokenIssuanceSet` transaction.
+ * @returns The key fields, or nothing when the transaction registers no key.
+ */
+function confidentialKeyFields(
+  tx: MPTokenIssuanceSet,
+): Partial<components['schemas']['Core_XrplOperation_MPTokenIssuanceSet']> {
+  const { IssuerEncryptionKey: issuer, AuditorEncryptionKey: auditor } = tx
+  if (issuer === undefined && auditor === undefined) {
+    return {}
+  }
+  return {
+    mutableFlags: [],
+    ...(issuer === undefined
+      ? {}
+      : { issuerEncryptionKey: toCustodyPublicKey(issuer) }),
+    ...(auditor === undefined
+      ? {}
+      : { auditorEncryptionKey: toCustodyPublicKey(auditor) }),
   }
 }

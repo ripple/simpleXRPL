@@ -1,5 +1,6 @@
-import { RippleCustody, SimpleXRPL } from '../../src/index.js'
+import { RippleCustody, SimpleXRPL, mpt } from '../../src/index.js'
 import type {
+  Amount,
   BatchOutcome,
   SimpleXRPLClient,
   SubmissionResult,
@@ -53,6 +54,18 @@ const XRPLD_URL = process.env.RIPPLE_CUSTODY_DEVBOX_XRPLD_URL ?? ''
 /* eslint-enable n/no-process-env */
 
 const LIVE_TIMEOUT_MS = 180_000
+
+// A confidential operation that carries a proof takes about a minute to land
+// on these builds, and one test runs several of them in a row.
+const CONFIDENTIAL_INTENT_TIMEOUT_MS = 240_000
+const CONFIDENTIAL_TEST_TIMEOUT_MS = 900_000
+
+// What a holder outside Custody is funded with: this ledger's 10 XRP account
+// reserve, 2 XRP for the token it holds, and its fees.
+const OUTSIDE_HOLDER_FUNDING_XRP = '13'
+
+const HASH = /^[0-9A-F]{64}$/u
+const CONFIDENTIAL_KEY = /^0[23][0-9A-F]{64}$/u
 
 const describeDevbox = contractSuite(
   'Ripple Custody (pre-release build)',
@@ -237,5 +250,216 @@ describeDevbox('Ripple Custody Batch (contract)', () => {
       expect(walked).toEqual(newestFirst)
     },
     LIVE_TIMEOUT_MS,
+  )
+})
+
+describeDevbox('Ripple Custody confidential MPT (contract)', () => {
+  let custody: RippleCustody
+  let client: SimpleXRPLClient
+
+  /** A holder outside Custody, whose confidential key this client holds. */
+  let outside: string
+  let mptIssuanceId: string
+
+  /** The public halves of the keys Custody holds, by account. */
+  const custodyKeys = new Map<string, string>()
+
+  /**
+   * An amount of the token under test, which has no decimal places.
+   *
+   * @param value - The amount.
+   * @returns The amount.
+   */
+  function units(value: string): Amount {
+    return { asset: mpt(mptIssuanceId, 0), value }
+  }
+
+  beforeAll(async () => {
+    custody = await RippleCustody.fromEnv({
+      primary: PRIMARY,
+      env: devboxEnv(),
+      defaultTimeoutMs: CONFIDENTIAL_INTENT_TIMEOUT_MS,
+    })
+    client = await SimpleXRPL.init({ xrpldUrl: XRPLD_URL, signers: [custody] })
+  }, LIVE_TIMEOUT_MS)
+
+  afterAll(async () => {
+    await client.disconnect()
+  })
+
+  it(
+    'has Custody create each account’s confidential key, once',
+    async () => {
+      for (const account of [PRIMARY, RECIPIENT]) {
+        // eslint-disable-next-line no-await-in-loop -- one governed intent at a time
+        const created = await client.account.createConfidentialKey({ account })
+        expect(created.account).toBe(account)
+        expect(created.publicKey).toMatch(CONFIDENTIAL_KEY)
+        // The private half never leaves Custody.
+        expect(created.seed).toBeUndefined()
+        custodyKeys.set(account, created.publicKey)
+      }
+
+      // An account that has a key keeps it.
+      const again = await client.account.createConfidentialKey()
+      expect(again.publicKey).toBe(custodyKeys.get(PRIMARY))
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'issues a token with confidential balances and registers Custody’s key',
+    async () => {
+      const issued = await client.token.issue({
+        metadata: {
+          ticker: 'CONF',
+          name: 'Contract Confidential Token',
+          icon: 'https://acme.example/conf.png',
+          asset_class: 'other',
+          issuer_name: 'Acme Capital',
+        },
+        assetScale: 0,
+        flags: { canLock: true, canClawback: true, canTransfer: true },
+        allowConfidentialBalance: true,
+      })
+      ;({ mptIssuanceId } = issued.intent)
+
+      expect(mptIssuanceId).toMatch(/^[0-9A-F]{48}$/u)
+      expect(issued.intent.confidentialKeysTxHash).toMatch(HASH)
+      const token = await client.token.retrieve({ mptIssuanceId })
+      expect(token.data).toMatchObject({
+        issuer: PRIMARY,
+        canHoldConfidentialBalance: true,
+        issuerEncryptionKey: custodyKeys.get(PRIMARY),
+      })
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'gives the holders a public balance to convert from',
+    async () => {
+      // A holder outside Custody, to receive a confidential transfer and read
+      // it with a key this client holds.
+      const created = client.account.create()
+      outside = created.address
+      await client.account.activate({
+        destination: outside,
+        amount: OUTSIDE_HOLDER_FUNDING_XRP,
+      })
+      await client.account.createConfidentialKey({ account: outside })
+
+      await client.token.authorize({ mptIssuanceId }, { from: RECIPIENT })
+      await client.token.authorize({ mptIssuanceId }, { from: outside })
+      const paid = await client.token.transfer(
+        { to: RECIPIENT, amount: units('1000') },
+        { autoReleaseQuarantine: true },
+      )
+      // Custody holds incoming funds until their release executes.
+      for (const intentId of paid.quarantineReleaseIntentIds ?? []) {
+        // eslint-disable-next-line no-await-in-loop -- releases are waited on in order
+        const released = await custody.api.waitForIntent(intentId)
+        expect(released.isSuccess).toBe(true)
+      }
+
+      // The outside holder opts in, which registers its key on the ledger.
+      const optedIn = await client.token.convertToConfidential(
+        { amount: units('0') },
+        { from: outside },
+      )
+      expect(optedIn.source).toBe('xrpld')
+      expect(optedIn.intent.keyRegistered).toBe(true)
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'converts a Custody account’s balance, registering the key Custody holds',
+    async () => {
+      const converted = await client.token.convertToConfidential(
+        { amount: units('600') },
+        { from: RECIPIENT },
+      )
+
+      expect(converted.source).toBe('custody')
+      expect(converted.intentId).toBeTruthy()
+      expect(converted.txHash).toMatch(HASH)
+      expect(converted.intent.keyRegistered).toBe(true)
+      const balance = await client.token.retrieveConfidentialBalance({
+        mptIssuanceId,
+        holder: RECIPIENT,
+      })
+      expect(balance.data?.holderEncryptionKey).toBe(custodyKeys.get(RECIPIENT))
+      // The ciphertexts are public; the amounts need the key Custody keeps.
+      expect(balance.data?.raw.inbox).toEqual(expect.any(String))
+      expect(balance.data?.spending).toBeUndefined()
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'merges, then sends a hidden amount the receiver can read',
+    async () => {
+      const sent = await client.token.confidentialTransfer(
+        { to: outside, amount: units('250') },
+        { from: RECIPIENT },
+      )
+
+      expect(sent.source).toBe('custody')
+      expect(sent.txHash).toMatch(HASH)
+      // The converted funds were still in the inbox.
+      expect(sent.intent.mergeTxHash).toMatch(HASH)
+      const received = await client.token.retrieveConfidentialBalance({
+        mptIssuanceId,
+        holder: outside,
+      })
+      expect(received.data).toMatchObject({
+        inbox: '250',
+        decryptedAs: 'holder',
+      })
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'converts part of the balance back to public',
+    async () => {
+      const before = await client.token.retrieveConfidentialBalance({
+        mptIssuanceId,
+        holder: RECIPIENT,
+      })
+
+      const converted = await client.token.convertToPublic(
+        { amount: units('100'), mergeFirst: false },
+        { from: RECIPIENT },
+      )
+
+      expect(converted.source).toBe('custody')
+      expect(converted.txHash).toMatch(HASH)
+      expect(converted.intent.mergeTxHash).toBeUndefined()
+      const after = await client.token.retrieveConfidentialBalance({
+        mptIssuanceId,
+        holder: RECIPIENT,
+      })
+      expect(after.data?.version).toBeGreaterThan(before.data?.version ?? 0)
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'locks the holder and claws its confidential balance back as the issuer',
+    async () => {
+      const clawed = await client.token.confidentialClawback({
+        mptIssuanceId,
+        holder: RECIPIENT,
+      })
+
+      expect(clawed.source).toBe('custody')
+      expect(clawed.txHash).toMatch(HASH)
+      expect(clawed.intent.lockTxHash).toMatch(HASH)
+      // 600 converted, 250 sent, 100 converted back.
+      expect(clawed.intent.amount).toBe('250')
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
   )
 })

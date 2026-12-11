@@ -5,6 +5,9 @@ import type {
   AccountRef,
   BatchSignRequest,
   BatchSubmitRequest,
+  ConfidentialOperation,
+  ConfidentialSubmission,
+  ConfidentialSubmitRequest,
   Custodian,
   CustodianKind,
   IntentObserver,
@@ -19,7 +22,6 @@ import type {
 } from '../../domain/index.js'
 import {
   AccountNotFoundError,
-  CustodyApiError,
   IntentPendingError,
   IntentValidationError,
   SimpleXRPLError,
@@ -46,12 +48,18 @@ import type {
   CustodyReleaseQuarantineParams,
   CustodyTransfer,
 } from './intent-types.js'
-import { buildProposeIntentBody } from './mapping/envelope.js'
 import { NATIVE_XRPL_TRANSACTORS } from './mapping/xrpl-operations.js'
 import { awaitIntentOnLedger } from './submission/await-on-ledger.js'
 import { cosignBatchWithManifest } from './submission/batch-cosign.js'
 import { assertBatchCanStillLand } from './submission/batch-expiry.js'
 import { proposeBatchIntent } from './submission/batch-flow.js'
+import {
+  checkConfidentialOperation,
+  provisionConfidentialKey,
+  readConfidentialPublicKey,
+  submitConfidentialOrder,
+} from './submission/confidential-flow.js'
+import type { ConfidentialAccount } from './submission/confidential-flow.js'
 import { maybeDryRun } from './submission/dry-run.js'
 import { createCustodyIntentHandle } from './submission/intent-handle.js'
 import { assertLandedParties } from './submission/landed-parties.js'
@@ -62,6 +70,7 @@ import {
   runAutoRelease,
 } from './submission/quarantine-release.js'
 import { signRawTransaction } from './submission/raw-flow.js'
+import { postNativeTransaction } from './submission/transaction-order.js'
 import { pollTransactionOnChain as pollTxOnChain } from './submission/transaction-polling.js'
 
 export type {
@@ -69,13 +78,6 @@ export type {
   RippleCustodyFromEnvOptions,
   RippleCustodyOptions,
 } from './construction.js'
-
-/**
- * HTTP status Custody returns when an intent with the posted id already exists.
- * The intent id is the caller's idempotency key, so a 409 is the custodian's
- * de-duplication firing on a same-key re-drive — expected, not an error.
- */
-const HTTP_CONFLICT = 409
 
 /**
  * Ripple Custody adapter: wraps the Custody REST API v1.
@@ -359,6 +361,79 @@ export class RippleCustody implements Custodian, IntentObserver {
   }
 
   /**
+   * Carry out a confidential token operation (XLS-96) as one governed
+   * `v0_CreateTransactionOrder` intent, and block until its transaction is
+   * validated. Custody holds the account's confidential key: it reads the
+   * balances, builds the proof and signs, from just the amount and the
+   * counterparty.
+   *
+   * Observed on pre-release Custody builds (December 2026): an operation
+   * that carries a proof takes about a minute to land, and one the ledger
+   * would reject, such as spending more than the balance, has no confirmed
+   * way of being reported.
+   *
+   * @param request - The operation and the submission context.
+   * @returns The result, with the transaction as the ledger recorded it.
+   * @throws {@link UnsupportedInVersionError} if the instance has no
+   * confidential operations (no official release has them yet).
+   * @throws {@link SignerCapabilityError} if the operation sets something
+   * Custody's operation cannot carry.
+   */
+  public async submitConfidential(
+    request: ConfidentialSubmitRequest,
+  ): Promise<ConfidentialSubmission> {
+    return submitConfidentialOrder(
+      this.confidentialAccount(request.context.account),
+      request,
+    )
+  }
+
+  /**
+   * Refuse a confidential operation this instance cannot take, or that sets
+   * something Custody's operation cannot carry, without sending anything.
+   *
+   * @param operation - The operation.
+   * @throws {@link UnsupportedInVersionError} if the instance has no such
+   * operation.
+   * @throws {@link SignerCapabilityError} if Custody's operation cannot
+   * carry one of its settings.
+   */
+  public checkConfidential(operation: ConfidentialOperation): void {
+    checkConfidentialOperation(this.state, operation)
+  }
+
+  /**
+   * The public half of the confidential key Custody holds for an account.
+   *
+   * @param account - One of this custodian's accounts.
+   * @returns The key (33 bytes, uppercase hex), or `undefined` if Custody
+   * holds none for the account yet.
+   * @throws {@link UnsupportedInVersionError} if the instance holds no
+   * confidential keys at all (no official release does yet).
+   */
+  public async confidentialPublicKey(
+    account: Account,
+  ): Promise<string | undefined> {
+    return readConfidentialPublicKey(this.confidentialAccount(account))
+  }
+
+  /**
+   * Have Custody create a confidential key for an account, through a
+   * governed intent, and return its public half. The private half never
+   * leaves Custody. An account that already has a key keeps it.
+   *
+   * @param account - One of this custodian's accounts.
+   * @returns The key (33 bytes, uppercase hex).
+   * @throws {@link UnsupportedInVersionError} if the instance cannot
+   * provision confidential keys (no official release can yet).
+   * @throws {@link IntentPendingError} if the intent is still waiting for an
+   * approval; call again once it has executed.
+   */
+  public async provisionConfidentialKey(account: Account): Promise<string> {
+    return provisionConfidentialKey(this.confidentialAccount(account))
+  }
+
+  /**
    * Co-sign a Batch another account submits, for one of this custodian's
    * accounts. Needs `allowRawSigning`: Custody signs the co-signing payload as
    * an opaque manifest its policies cannot inspect.
@@ -559,16 +634,9 @@ export class RippleCustody implements Custodian, IntentObserver {
   }
 
   /**
-   * Build, optionally dry-run, and POST a native `v0_CreateTransactionOrder`
-   * intent. Shared by the sync ({@link submitNative}) and async
-   * ({@link submitAsync}) paths, which differ only in how they wait afterward.
-   *
-   * The intent id is derived from the caller's idempotency key, so re-driving a
-   * key the custodian has already accepted is safe: Custody answers the second
-   * POST with `409 Conflict`, which this treats as "already submitted" and
-   * absorbs, returning the existing intent id. The caller's wait/observe then
-   * resolves that original intent rather than creating a duplicate — so a retry
-   * with the same key can never double-apply. Any other error is re-thrown.
+   * Map a transaction to its native operation and post the intent. Shared by
+   * the sync ({@link submitNative}) and async ({@link submitAsync}) paths,
+   * which differ only in how they wait afterward.
    *
    * @param tx - The transaction to map and submit.
    * @param ctx - The submission context.
@@ -579,37 +647,23 @@ export class RippleCustody implements Custodian, IntentObserver {
     ctx: SubmissionContext,
   ): Promise<string> {
     const accountId = this.requireAccountId(ctx.account)
-    this.state.versionGuard.assertNativeTransaction(tx.TransactionType)
-    const body = await buildProposeIntentBody(this.state.intentSigner, {
-      domainId: this.state.domainId,
-      authorUserId: this.state.authorUserId,
-      accountId,
-      ledgerId: ctx.account.ledgerId,
-      transaction: tx,
-      fee: ctx.fee ?? this.state.defaultFee,
-      idempotencyKey: ctx.idempotencyKey,
-      partyRefs: ctx.partyRefs,
-    })
-    await maybeDryRun({
+    return postNativeTransaction({ state: this.state, tx, ctx, accountId })
+  }
+
+  /**
+   * One of this custodian's accounts, as the confidential calls address it.
+   *
+   * @param account - The account.
+   * @returns The account with its Custody id and this custodian's state.
+   * @throws {@link AccountNotFoundError} if the account has no Custody id.
+   */
+  private confidentialAccount(account: Account): ConfidentialAccount {
+    return {
       state: this.state,
-      ctx,
-      payload: body.request.payload,
-      customProperties: body.request.customProperties,
-    })
-    try {
-      await this.state.client.post('/v1/intents', body)
-    } catch (error) {
-      // A 409 means this idempotency key already created an intent: the
-      // de-duplication working as intended, not a failure. Absorb it and fall
-      // through to return the existing intent id.
-      if (
-        !(error instanceof CustodyApiError) ||
-        error.status !== HTTP_CONFLICT
-      ) {
-        throw error
-      }
+      api: this.api,
+      account,
+      accountId: this.requireAccountId(account),
     }
-    return body.request.id
   }
 
   /**

@@ -18,11 +18,11 @@ is rejected.
 | ------ | ------ | ------ | ------ |
 | `AccountSet` | signs locally | **native** | **native** |
 | `Clawback` | signs locally | **native** | raw fallback¹ |
-| `ConfidentialMPTClawback` | signs locally | not supported² | not supported² |
-| `ConfidentialMPTConvert` | signs locally | not supported² | not supported² |
-| `ConfidentialMPTConvertBack` | signs locally | not supported² | not supported² |
-| `ConfidentialMPTMergeInbox` | signs locally | not supported² | not supported² |
-| `ConfidentialMPTSend` | signs locally | not supported² | not supported² |
+| `ConfidentialMPTClawback` | signs locally | **native**³ | not supported² |
+| `ConfidentialMPTConvert` | signs locally | **native**³ | not supported² |
+| `ConfidentialMPTConvertBack` | signs locally | **native**³ | not supported² |
+| `ConfidentialMPTMergeInbox` | signs locally | **native**³ | not supported² |
+| `ConfidentialMPTSend` | signs locally | **native**³ | not supported² |
 | `CredentialAccept` | signs locally | raw fallback¹ | raw fallback¹ |
 | `CredentialCreate` | signs locally | raw fallback¹ | raw fallback¹ |
 | `CredentialDelete` | signs locally | raw fallback¹ | raw fallback¹ |
@@ -46,11 +46,15 @@ rejected with `SignerCapabilityError` — use a Local account or a custodian
 that natively supports it. The raw path signs the encoded transaction and
 submits it through the shared XRPL connection.
 
-² **not supported**: the SDK builds confidential MPT transactions itself, with
-the account's confidential key where one carries a proof, and does that only
-for an account signed locally or by an external signer (KMS/HSM). On a
-custodian account the write is rejected with `SignerCapabilityError`, with
-or without raw signing.
+² **not supported**: a confidential MPT transaction needs the account's
+confidential key to build its proof. Palisade neither holds such a key nor can
+sign a transaction the SDK built with one, so the write is rejected with
+`SignerCapabilityError`, with or without raw signing.
+
+³ **native**, on pre-release Ripple Custody builds only: Custody holds the
+account's confidential key and builds the transaction, proof included, from
+the amount and the other party. No official release has these operations yet;
+there the write is rejected with `UnsupportedInVersionError`.
 
 ## Vertical → transactors
 
@@ -98,12 +102,12 @@ operation in-process. Read operations emit no transactor and are omitted.
 | `Token.destroy()` | `MPTokenIssuanceDestroy` | **native** | raw fallback¹ |
 | `Token.transfer()` | `Payment` | **native** | raw fallback¹ |
 | `Token.clawback()` | `Clawback` | **native** | raw fallback¹ |
-| `Token.enableConfidential()` | `MPTokenIssuanceSet` | not supported² | not supported² |
-| `Token.convertToConfidential()` | `ConfidentialMPTConvert` | not supported² | not supported² |
-| `Token.mergeInbox()` | `ConfidentialMPTMergeInbox` | not supported² | not supported² |
-| `Token.confidentialTransfer()` | `ConfidentialMPTMergeInbox`, `ConfidentialMPTSend` | not supported² | not supported² |
-| `Token.convertToPublic()` | `ConfidentialMPTMergeInbox`, `ConfidentialMPTConvertBack` | not supported² | not supported² |
-| `Token.confidentialClawback()` | `MPTokenIssuanceSet`, `ConfidentialMPTClawback` | not supported² | not supported² |
+| `Token.enableConfidential()` | `MPTokenIssuanceSet` | **native**³ | not supported² |
+| `Token.convertToConfidential()` | `ConfidentialMPTConvert` | **native**³ | not supported² |
+| `Token.mergeInbox()` | `ConfidentialMPTMergeInbox` | **native**³ | not supported² |
+| `Token.confidentialTransfer()` | `ConfidentialMPTMergeInbox`, `ConfidentialMPTSend` | **native**³ | not supported² |
+| `Token.convertToPublic()` | `ConfidentialMPTMergeInbox`, `ConfidentialMPTConvertBack` | **native**³ | not supported² |
+| `Token.confidentialClawback()` | `MPTokenIssuanceSet`, `ConfidentialMPTClawback` | **native**³ | not supported² |
 | `Domain.create()` | `PermissionedDomainSet` | raw fallback¹ | raw fallback¹ |
 | `Domain.setCredentials()` | `PermissionedDomainSet` | raw fallback¹ | raw fallback¹ |
 | `Domain.delete()` | `PermissionedDomainDelete` | raw fallback¹ | raw fallback¹ |
@@ -129,14 +133,18 @@ MPT — MPTs aren't DEX-tradeable — so they route purely on their `OfferCreate
 while `cancelOffer` is native on Palisade but falls back to raw on Ripple
 Custody, which doesn't natively model `OfferCancel`.
 
-² **not supported**: the confidential MPT operations run only for an account
-signed locally or by an external signer (KMS/HSM); on a custodian account they
-are rejected with `SignerCapabilityError`, with or without raw signing. The
-operations that list `ConfidentialMPTMergeInbox` or `MPTokenIssuanceSet`
-first send it as a separate transaction, and only when it is needed.
-`Token.issue` with `allowConfidentialBalance` is likewise local or external
-only, and follows the create with an `MPTokenIssuanceSet` that registers the
-confidential keys.
+² **not supported**: the confidential MPT operations are rejected on a
+Palisade account with `SignerCapabilityError`, with or without raw signing.
+
+³ **native**, on pre-release Ripple Custody builds only (see the note above).
+`Token.enableConfidential` registers the keys of a token created with
+confidential balances allowed; turning them on for another token is rejected.
+
+The operations that list `ConfidentialMPTMergeInbox` or
+`MPTokenIssuanceSet` first send it as a separate transaction, and only when
+it is needed. `Token.issue` with `allowConfidentialBalance` routes the
+same way as these, and follows the create with an `MPTokenIssuanceSet` that
+registers the confidential keys.
 
 ---
 

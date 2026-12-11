@@ -84,7 +84,7 @@ describe('Token.confidentialTransfer', () => {
     expect(JSON.stringify(tx)).not.toContain('"250"')
     const crypto = await loadMptCrypto()
     await expect(
-      crypto.decryptAmount(
+      crypto.decryptAmountBounded(
         tx.DestinationEncryptedAmount,
         world.client.confidentialKeys.get(world.bob)?.privateKey as string,
         BigInt(1000),

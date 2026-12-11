@@ -36,7 +36,7 @@ function custodialSigner(address: string): Custodian {
     throw new Error('not implemented')
   }
   const custodian: Custodian = {
-    kind: 'ripple-custody',
+    kind: 'palisade-custody',
     primary: { address },
     capabilities: () => ({ nativeOps: new Set(), allowRaw: true }),
     listAccounts: async (): Promise<Account[]> => [
@@ -92,14 +92,14 @@ describe('Token.convertToConfidential', () => {
     const crypto = await loadMptCrypto()
     const bound = BigInt(1000)
     await expect(
-      crypto.decryptAmount(
+      crypto.decryptAmountBounded(
         tx.HolderEncryptedAmount,
         world.client.confidentialKeys.get(world.alice)?.privateKey as string,
         bound,
       ),
     ).resolves.toBe(BigInt(300))
     await expect(
-      crypto.decryptAmount(
+      crypto.decryptAmountBounded(
         tx.IssuerEncryptedAmount,
         world.client.confidentialKeys.get(world.issuer)?.privateKey as string,
         bound,
@@ -255,12 +255,12 @@ describe('Token.convertToConfidential', () => {
     ).rejects.toThrow(/requires an MPT amount/u)
   })
 
-  it('refuses an account whose signer is a custodian', async () => {
+  it('refuses an account whose signer cannot run confidential operations', async () => {
     const custodial = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe'
     const world = await confidentialWorld({
       extraSigners: [custodialSigner(custodial)],
     })
-    world.client.account.createConfidentialKey({ account: custodial })
+    await world.client.account.createConfidentialKey({ account: custodial })
 
     await expect(
       world.client.token.convertToConfidential(

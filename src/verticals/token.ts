@@ -13,6 +13,7 @@ import {
   settleDestinationTag,
 } from '../pipeline/party.js'
 
+import { convertToConfidential } from './token.confidential.convert.js'
 import {
   confidentialIssueKeys,
   enableConfidential,
@@ -21,7 +22,6 @@ import {
 import {
   confidentialClawback,
   confidentialTransfer,
-  convertToConfidential,
   convertToPublic,
   mergeInbox,
 } from './token.confidential.js'
@@ -155,7 +155,7 @@ export class Token {
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenIssueIntent>> {
     const account = this.host.resolveAccount(options?.from)
-    const keys = confidentialIssueKeys(this.host, account, params)
+    const keys = await confidentialIssueKeys(this.host, account, params)
 
     const result = await submitTransaction(this.host, {
       transaction: buildIssuance(account.address, params),
@@ -458,13 +458,15 @@ export class Token {
   /**
    * Let holders keep confidential balances of an existing token, by
    * registering the issuer's (and optionally an auditor's) encryption key.
-   * Runs as the token's issuer. Local and external (KMS/HSM) signers only.
+   * Runs as the token's issuer. For accounts signed locally, by an external
+   * (KMS/HSM) signer, or by Ripple Custody.
    *
    * For a token issued with `allowConfidentialBalance` whose keys are not on
    * the ledger yet, this registers them. For a token issued without it, this
    * also turns confidential balances on, which the ledger accepts only where
    * the DynamicMPT amendment is enabled and the token did not lock the
-   * setting. Either way it is one-way: the keys cannot be replaced and
+   * setting, and which a Ripple Custody account cannot do. Either way it is
+   * one-way: the keys cannot be replaced and
    * confidential balances cannot be turned off again.
    *
    * @param params - The issuance and the keys (the issuer's defaults to the
@@ -483,15 +485,20 @@ export class Token {
   /**
    * Move part of the calling account's public balance of a token into its
    * confidential balance. The amount converted is visible on the ledger; the
-   * resulting balance is not. Local and external (KMS/HSM) signers only.
+   * resulting balance is not. For accounts signed locally, by an external
+   * (KMS/HSM) signer, or by Ripple Custody.
    *
    * The account's first conversion registers its confidential key on the
    * ledger, and an account can only receive confidential transfers once it
    * has one: convert an amount of `'0'` to opt in without moving anything.
+   * For a Ripple Custody account the registration is a conversion of `'0'`
+   * of its own, which the SDK submits ahead of a first conversion of an
+   * amount; if the conversion then fails, a {@link MultiStepFailureError}
+   * carries the registration.
    * Converted funds arrive in the account's inbox; `confidentialTransfer` and
    * `convertToPublic` merge the inbox before spending.
    *
-   * The account needs a confidential key bound on this client (see
+   * The account needs a confidential key (see
    * `account.createConfidentialKey`), must already hold the token, and
    * cannot be the token's issuer.
    *
@@ -511,8 +518,8 @@ export class Token {
   /**
    * Send a hidden amount of a token from the calling account's confidential
    * balance to another holder. The sender, destination and token stay
-   * public; the amount and both balances do not. Local and external
-   * (KMS/HSM) signers only.
+   * public; the amount and both balances do not. For accounts signed
+   * locally, by an external (KMS/HSM) signer, or by Ripple Custody.
    *
    * The destination must already have a confidential balance (it has called
    * `convertToConfidential` at least once). The amount lands in its inbox.
@@ -520,12 +527,14 @@ export class Token {
    * By default (`mergeFirst`) funds waiting in the sender's inbox are merged
    * first, in a separate transaction. If the send then fails, a
    * {@link MultiStepFailureError} carries the merge; nothing is lost and the
-   * transfer can simply be retried.
+   * transfer can simply be retried. For a Ripple Custody account the SDK
+   * cannot see whether the inbox is empty, and merges whenever the ledger has
+   * an inbox value.
    *
-   * Building the proof decrypts the sender's balance, which takes longer the
-   * more of the token is held confidentially across all holders. Run one
-   * confidential operation at a time per account and token: each changes the
-   * balance the next one's proof is bound to.
+   * Building the proof decrypts the sender's balance, which can take tens of
+   * seconds the first time for a token with a large confidential supply. Run
+   * one confidential operation at a time per account and token: each changes
+   * the balance the next one's proof is bound to.
    *
    * @param params - The destination, the MPT amount, and `mergeFirst`.
    * @param options - Source account and idempotency key.
@@ -544,7 +553,8 @@ export class Token {
    * Fold the confidential funds the calling account has received (its inbox)
    * into its spendable confidential balance. `confidentialTransfer` and
    * `convertToPublic` do this on their own by default; call it directly to
-   * merge on a schedule instead. Local and external (KMS/HSM) signers only.
+   * merge on a schedule instead. For accounts signed locally, by an external
+   * (KMS/HSM) signer, or by Ripple Custody.
    *
    * A merge changes the balance that proofs are bound to, so do not run it
    * while another confidential operation from the same account is in flight.
@@ -563,7 +573,8 @@ export class Token {
   /**
    * Move part of the calling account's confidential balance of a token back
    * into its public balance. The amount converted is visible on the ledger.
-   * Local and external (KMS/HSM) signers only.
+   * For accounts signed locally, by an external (KMS/HSM) signer, or by
+   * Ripple Custody.
    *
    * By default (`mergeFirst`) funds waiting in the account's inbox are merged
    * first, in a separate transaction; see `confidentialTransfer`.
@@ -585,8 +596,8 @@ export class Token {
    * Burn a holder's entire confidential balance, as the token's issuer.
    * Unlike `clawback` there is no amount: it is always the whole confidential
    * balance, the tokens leave circulation instead of returning to the issuer,
-   * and the holder's public balance is untouched. Local and external
-   * (KMS/HSM) signers only.
+   * and the holder's public balance is untouched. For accounts signed
+   * locally, by an external (KMS/HSM) signer, or by Ripple Custody.
    *
    * By default (`lockHolderFirst`, when the token can be locked) the holder
    * is locked first, in a separate transaction, so the balance cannot change
@@ -594,8 +605,8 @@ export class Token {
    * `unlock`.
    *
    * The issuer needs the confidential key matching the issuance's issuer
-   * encryption key bound on this client: the amount is read by decrypting
-   * the issuer's mirror of the holder's balance.
+   * encryption key, bound on this client or held by Ripple Custody: the
+   * amount is read by decrypting the issuer's mirror of the holder's balance.
    *
    * @param params - The issuance id, the holder, and `lockHolderFirst`.
    * @param options - Issuer account and idempotency key.

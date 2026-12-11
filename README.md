@@ -22,7 +22,7 @@ transaction.
 
 ## Requirements
 
-- Node.js >= 20.19 (`.nvmrc` pins the dev version to 22)
+- Node.js >= 22.12 (`.nvmrc` pins the dev version to 22)
 
 simpleXRPL is **Node-targeted** and not intended to run in the browser. For
 browser-based reads or local signing, use the [`xrpl`](https://www.npmjs.com/package/xrpl)
@@ -157,9 +157,9 @@ is enabled on Devnet and not yet on Testnet or Mainnet.
 
 ```ts
 // A confidential key per account, separate from its signing key.
-client.account.createConfidentialKey() // the issuer (primary account)
-client.account.createConfidentialKey({ account: alice })
-client.account.createConfidentialKey({ account: bob })
+await client.account.createConfidentialKey() // the issuer (primary account)
+await client.account.createConfidentialKey({ account: alice })
+await client.account.createConfidentialKey({ account: bob })
 
 const issued = await client.token.issue({
   metadata,
@@ -187,28 +187,32 @@ const { data } = await client.token.retrieveConfidentialBalance({
 })
 ```
 
-| Method                              | What it does                                                              |
-| ----------------------------------- | ------------------------------------------------------------------------- |
-| `account.createConfidentialKey`     | Generates a confidential key and binds it to an account on this client    |
-| `account.bindConfidentialKey`       | Binds a stored key (same as `confidentialKeys` at init)                   |
-| `token.issue`                       | With `allowConfidentialBalance`: creates the token and registers its keys |
-| `token.enableConfidential`          | Registers the keys on an existing token, turning the feature on if needed |
-| `token.convertToConfidential`       | Moves public balance into the account's confidential balance              |
-| `token.confidentialTransfer`        | Sends a hidden amount to another holder                                   |
-| `token.mergeInbox`                  | Folds received funds into the spendable balance                           |
-| `token.convertToPublic`             | Moves confidential balance back to the public balance                     |
-| `token.confidentialClawback`        | As the issuer, burns a holder's whole confidential balance                |
-| `token.retrieveConfidentialBalance` | Reads a balance and decrypts what the keys bound on this client can see   |
+| Method                              | What it does                                                               |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| `account.createConfidentialKey`     | Creates an account's confidential key, on this client or in Ripple Custody |
+| `account.bindConfidentialKey`       | Binds a stored key (same as `confidentialKeys` at init)                    |
+| `token.issue`                       | With `allowConfidentialBalance`: creates the token and registers its keys  |
+| `token.enableConfidential`          | Registers the keys on an existing token, turning the feature on if needed  |
+| `token.convertToConfidential`       | Moves public balance into the account's confidential balance               |
+| `token.confidentialTransfer`        | Sends a hidden amount to another holder                                    |
+| `token.mergeInbox`                  | Folds received funds into the spendable balance                            |
+| `token.convertToPublic`             | Moves confidential balance back to the public balance                      |
+| `token.confidentialClawback`        | As the issuer, burns a holder's whole confidential balance                 |
+| `token.retrieveConfidentialBalance` | Reads a balance and decrypts what the keys bound on this client can see    |
 
-- **Signers:** these run for accounts signed locally or by an external signer
-  (KMS/HSM). On a Ripple Custody or Palisade account they throw
-  `SignerCapabilityError`.
-- **Confidential keys:** the SDK holds them in this process, whichever signer
-  the account uses. `createConfidentialKey` returns a `seed`: store it like any
+- **Signers:** these run for accounts signed locally, by an external signer
+  (KMS/HSM), or by Ripple Custody on a pre-release build that has the
+  confidential operations (see
+  [Ripple Custody](./docs/ripple-custody.md#confidential-mpt-balances)). On a
+  Palisade account they throw `SignerCapabilityError`.
+- **Confidential keys:** for a local or external signer the SDK holds the key
+  in this process. `createConfidentialKey` returns a `seed`: store it like any
   other secret and pass it back at the next start (`confidentialKeys` at init,
   or `bindConfidentialKey`). It is the only thing that can spend or read the
   account's confidential balance, and a key registered on the ledger cannot be
-  replaced.
+  replaced. For a Ripple Custody account, Custody creates and keeps the key
+  and builds every proof itself: `createConfidentialKey` returns no `seed`,
+  and `bindConfidentialKey` is refused.
 - **Issuers and auditors:** the issuer's key defaults to the one bound to the
   issuer account. Pass `auditorEncryptionKey` to `issue` to let a third party
   read every holder's total; it can't be added afterwards. An issuer can't hold
@@ -232,15 +236,26 @@ const { data } = await client.token.retrieveConfidentialBalance({
   `token.retrieve` and `token.list` report the public parts
   (`canHoldConfidentialBalance`, `confidentialOutstandingAmount`,
   `hasConfidentialBalance`).
-- **Speed:** recovering an amount from its ciphertext is a search that grows
-  with the token's total confidential supply in base units, and sends,
-  conversions back, clawbacks, and balance reads all do it. Expect seconds per
-  million base units held confidentially across all holders, so prefer a small
-  `assetScale` for tokens that will carry large confidential amounts. The
-  search is synchronous: nothing else in the process runs until it finishes.
+- **Speed:** recovering an amount from its ciphertext is a search over a
+  lookup table, and sends, conversions back, clawbacks, and balance reads all
+  do it. What it costs depends on the token's total confidential supply in
+  base units, across all holders:
+  - up to about 16.7 million (2^24), the table builds in a fraction of a
+    second and each search takes milliseconds;
+  - above that, the first search in a process builds a larger table, which
+    takes tens of seconds and about 65 MB of memory. Later searches take
+    milliseconds, rising to about a second for amounts near 2^40;
+  - a supply above 2^40 can take minutes or longer per search.
+
+  Building a table and searching it are synchronous: nothing else in the
+  process runs meanwhile. Prefer a small `assetScale` for tokens that will
+  carry large confidential amounts. None of this applies to a Ripple Custody
+  account, where Custody does the work.
+
 - **Batch:** every confidential write except `token.issue` can go in
   `batch.submit`, mixed with any other operation, for accounts signed locally
-  or by an external signer. The proofs are built when the Batch is assembled,
+  or by an external signer. A Ripple Custody account's confidential operations
+  can't go in a Batch yet. The proofs are built when the Batch is assembled,
   each against the balance the operations before it leave behind, so a merge
   and the send that spends it can land together or not at all:
 

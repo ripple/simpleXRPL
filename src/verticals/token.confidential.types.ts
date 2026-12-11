@@ -49,8 +49,14 @@ export interface TokenConvertToConfidentialIntent {
   readonly mptIssuanceId: string
   /** The amount converted, in display units. */
   readonly amount: string
-  /** Whether this transaction registered the account's confidential key. */
+  /** Whether this call registered the account's confidential key. */
   readonly keyRegistered: boolean
+  /**
+   * The hash of the transaction that registered the key, when that took one
+   * of its own ahead of the conversion. Present only for an account whose
+   * signer holds the key, as Ripple Custody does, on its first conversion.
+   */
+  readonly keyRegistrationTxHash?: string
 }
 
 /** Parameters for {@link Token.mergeInbox}. */

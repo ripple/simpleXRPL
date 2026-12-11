@@ -8,6 +8,7 @@ import {
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
+import { usesConfidentialFields } from './confidential.js'
 import { buildCustomProperties } from './custom-properties.js'
 import { NATIVE_XRPL_TRANSACTORS, txToOperation } from './xrpl-operations.js'
 
@@ -131,6 +132,14 @@ export function toBatchInnerOperation(
         `Ripple Custody cannot carry ${transactor}.${field} inside a Batch.`,
       )
     }
+  }
+  if (usesConfidentialFields(inner)) {
+    // Custody's Batch entry has the fields, but nothing confidential has been
+    // run through a Custody Batch, so it is not offered there yet.
+    throw new SignerCapabilityError(
+      `Ripple Custody cannot carry a ${transactor} that sets a token up for ` +
+        'confidential balances inside a Batch. Submit it on its own.',
+    )
   }
   // The inner-Batch flag marks where the transaction sits, not what it does.
   // Custody sets it itself, and the per-transactor mappers reject flags they

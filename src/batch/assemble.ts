@@ -14,6 +14,7 @@ import type {
 import { assertPredictableOrder } from '../confidential/batch-order.js'
 import { isNotABuildFailure } from '../confidential/build.js'
 import { builderClient } from '../confidential/ledger-state.js'
+import { withKeypair } from '../confidential/submit.js'
 import { IntentValidationError, SignerCapabilityError } from '../errors.js'
 import type { LedgerPort } from '../ports/index.js'
 
@@ -155,7 +156,8 @@ export function toInnerTransaction(transaction: Transaction): InnerTransaction {
 
 /**
  * Turn what a queued operation captured into the Batch's operation: its
- * transaction marked as an inner one, or the confidential operation as is.
+ * transaction marked as an inner one, or the confidential operation with the
+ * key that will prove it.
  *
  * @param captured - What the operation captured.
  * @returns The Batch's operation.
@@ -163,7 +165,7 @@ export function toInnerTransaction(transaction: Transaction): InnerTransaction {
 export function toBatchInner(captured: CapturedOperation): BatchInner {
   return captured.kind === 'transaction'
     ? toInnerTransaction(captured.request.transaction)
-    : captured.queued.operation
+    : withKeypair(captured.queued.operation, captured.queued.keypair)
 }
 
 /**
