@@ -1,0 +1,181 @@
+import { encodeForSigningSponsor } from 'ripple-binary-codec'
+import { verify } from 'ripple-keypairs'
+import { Wallet } from 'xrpl'
+
+import {
+  IntentValidationError,
+  SignerCapabilityError,
+} from '../../../src/index.js'
+
+import {
+  budgetEntry,
+  sponsorshipClient,
+  withBudget,
+} from './sponsorship-fixture.js'
+
+const MPT_ID = '0000000100000000000000000000000000000000000000AB'
+
+describe('the sponsor option', () => {
+  it('has a sponsor on this client co-sign when no budget covers the write', async () => {
+    const { client, wallets, submitted, autofilled } = await sponsorshipClient()
+    const [sponsee, sponsor] = wallets
+    await client.account.set(
+      { domain: 'example.com' },
+      { sponsor: { account: sponsor.classicAddress } },
+    )
+    const [tx] = submitted
+    expect(tx.Account).toBe(sponsee.classicAddress)
+    expect(tx.Sponsor).toBe(sponsor.classicAddress)
+    // AccountSet creates nothing, so only the fee is sponsored by default.
+    expect(tx.SponsorFlags).toBe(1)
+    // The sponsor's signature is priced into the fee.
+    expect(autofilled[0].sponsorSignersCount).toBe(1)
+    const signature = tx.SponsorSignature as {
+      SigningPubKey: string
+      TxnSignature: string
+    }
+    expect(signature.SigningPubKey).toBe(sponsor.publicKey)
+    const { SponsorSignature: _ignored, ...signed } = tx
+    expect(
+      verify(
+        encodeForSigningSponsor(signed),
+        signature.TxnSignature,
+        sponsor.publicKey,
+      ),
+    ).toBe(true)
+  })
+
+  it('draws on a budget with no co-signature', async () => {
+    const { client, wallets, submitted, autofilled } = await sponsorshipClient({
+      handler: withBudget(budgetEntry()),
+    })
+    await client.token.authorize(
+      { mptIssuanceId: MPT_ID },
+      { sponsor: { account: wallets[1].classicAddress } },
+    )
+    const [tx] = submitted
+    expect(tx.Sponsor).toBe(wallets[1].classicAddress)
+    // Opting in creates an MPToken: fee and reserve by default.
+    expect(tx.SponsorFlags).toBe(3)
+    expect(tx.SponsorSignature).toBeUndefined()
+    expect(autofilled[0].sponsorSignersCount).toBeUndefined()
+  })
+
+  it('co-signs when the budget requires the signature for what the write draws', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      // lsfSponsorshipRequireSignForFee
+      handler: withBudget(budgetEntry({ Flags: 0x00010000 })),
+    })
+    await client.account.set(
+      { domain: 'example.com' },
+      { sponsor: { account: wallets[1].classicAddress } },
+    )
+    expect(submitted[0].SponsorSignature).toBeDefined()
+  })
+
+  it('refuses a write a budget cannot pay for, instead of failing on the ledger', async () => {
+    const empty = await sponsorshipClient({
+      handler: withBudget(budgetEntry({ FeeAmount: undefined })),
+    })
+    await expect(
+      empty.client.account.set(
+        { domain: 'example.com' },
+        { sponsor: { account: empty.wallets[1].classicAddress } },
+      ),
+    ).rejects.toThrow(/no fee budget left/u)
+
+    const capped = await sponsorshipClient({
+      handler: withBudget(budgetEntry({ MaxFee: '10' })),
+    })
+    await expect(
+      capped.client.account.set(
+        { domain: 'example.com' },
+        { sponsor: { account: capped.wallets[1].classicAddress } },
+      ),
+    ).rejects.toThrow(/per-transaction cap of 10 drops/u)
+    expect(capped.submitted).toHaveLength(0)
+
+    const noAllowance = await sponsorshipClient({
+      handler: withBudget(budgetEntry({ RemainingOwnerCount: 0 })),
+    })
+    await expect(
+      noAllowance.client.token.authorize(
+        { mptIssuanceId: MPT_ID },
+        { sponsor: { account: noAllowance.wallets[1].classicAddress } },
+      ),
+    ).rejects.toThrow(/no reserve allowance left/u)
+  })
+
+  it('refuses a sponsor that cannot co-sign when there is no budget', async () => {
+    const { client, submitted } = await sponsorshipClient()
+    await expect(
+      client.account.set(
+        { domain: 'example.com' },
+        { sponsor: { account: Wallet.generate().classicAddress } },
+      ),
+    ).rejects.toBeInstanceOf(SignerCapabilityError)
+    expect(submitted).toHaveLength(0)
+  })
+
+  it('refuses a reserve the protocol does not let a sponsor hold', async () => {
+    const { client, wallets } = await sponsorshipClient()
+    await expect(
+      client.xrp.cancelOffer(
+        { offerSequence: 7 },
+        { sponsor: { account: wallets[1].classicAddress, reserve: true } },
+      ),
+    ).rejects.toThrow(/reserve of a OfferCancel cannot be sponsored/u)
+  })
+
+  it('refuses an account sponsoring itself, and an option that sponsors nothing', async () => {
+    const { client, wallets } = await sponsorshipClient()
+    await expect(
+      client.account.set(
+        { domain: 'example.com' },
+        { sponsor: { account: wallets[0].classicAddress } },
+      ),
+    ).rejects.toBeInstanceOf(IntentValidationError)
+    await expect(
+      client.account.set(
+        { domain: 'example.com' },
+        {
+          sponsor: {
+            account: wallets[1].classicAddress,
+            fee: false,
+            reserve: false,
+          },
+        },
+      ),
+    ).rejects.toThrow(/fee, the reserve, or both/u)
+  })
+
+  it('is refused on a write inside a Batch, where its types do not offer it', async () => {
+    const { client, wallets } = await sponsorshipClient()
+    await expect(
+      client.batch.submit('allOrNothing', (op) => [
+        op.account.set(
+          { domain: 'example.com' },
+          // The Batch options leave `sponsor` out; this checks the guard
+          // behind them.
+          { sponsor: { account: wallets[1].classicAddress } } as never,
+        ),
+        op.account.set({ domain: 'example.org' }),
+      ]),
+    ).rejects.toThrow(/not supported on a write inside a Batch/u)
+  })
+
+  it('leaves IOU.issue steps the sponsor submits itself unsponsored', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: withBudget(budgetEntry()),
+    })
+    const [issuer, holder] = wallets
+    await client.iou.issue(
+      { ticker: 'USD', holder: holder.classicAddress },
+      { sponsor: { account: issuer.classicAddress } },
+    )
+    // AccountSet by the issuer, then the holder's TrustSet.
+    expect(submitted[0].Sponsor).toBeUndefined()
+    expect(submitted[1].Account).toBe(holder.classicAddress)
+    expect(submitted[1].Sponsor).toBe(issuer.classicAddress)
+  })
+})

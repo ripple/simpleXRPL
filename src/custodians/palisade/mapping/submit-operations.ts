@@ -81,6 +81,13 @@ export function txToNativeSubmit(
   tx: Transaction,
   idempotencyKey?: string,
 ): NativeSubmit {
+  if (tx.Sponsor !== undefined || tx.SponsorSignature !== undefined) {
+    // No Palisade operation names a sponsor: the write would land unsponsored.
+    throw new SignerCapabilityError(
+      `Palisade has no native operation for a sponsored ${tx.TransactionType}. ` +
+        'Enable allowRawSigning or use a Local account.',
+    )
+  }
   // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- unlisted transactors hit `default`, by design
   switch (tx.TransactionType) {
     case 'Payment':

@@ -1,8 +1,6 @@
-import BigNumber from 'bignumber.js'
 import { AccountSetAsfFlags, Wallet } from 'xrpl'
-import type { AccountSet, DepositPreauth, Payment, SetRegularKey } from 'xrpl'
+import type { AccountSet, DepositPreauth, SetRegularKey } from 'xrpl'
 
-import { toDrops } from '../amount/amount.js'
 import { listBatches } from '../batch/history.js'
 import type { BatchListParams, BatchListResult } from '../batch/types.js'
 import {
@@ -27,13 +25,16 @@ import { listAccountOffers } from '../reads/offers.js'
 import type { ListOffersResult } from '../reads/offers.js'
 import { readAccountAddress } from '../reads/read-helpers.js'
 
-import { retrieveAccount } from './account.reads.js'
+import { activateAccount } from './account.activate.js'
+import { listSponsoredEntries, retrieveAccount } from './account.reads.js'
 import type {
   AccountActivateOptions,
   AccountActivateParams,
   AccountCredentials,
   AccountFundParams,
   AccountListOffersParams,
+  AccountListSponsoredParams,
+  AccountListSponsoredResult,
   AccountRetrieveParams,
   AccountRetrieveResult,
   AccountSetParams,
@@ -46,10 +47,6 @@ import type {
 } from './account.types.js'
 import { percentToTransferRate } from './fee.js'
 import { toHex } from './hex.js'
-
-/** XRP added on top of the base reserve by `activate` so the new account can
- * afford its own `defaultRipple` transaction. */
-const ACTIVATION_BUFFER_XRP = 1
 
 /** Maps each named `Account.set` flag to its `AccountSetAsfFlags` value. */
 const FLAG_MAP: ReadonlyArray<readonly [keyof AccountSetParams, number]> = [
@@ -183,8 +180,9 @@ export class AccountVertical {
   }
 
   /**
-   * Read an account's on-chain state — XRP balance, sequence, owner count, and
-   * flags. No signer required; pass `account` or default to the primary.
+   * Read an account's on-chain state — XRP balance, sequence, owner count,
+   * flags, sponsorship counts, and the reserve it must keep. No signer
+   * required; pass `account` or default to the primary.
    *
    * @param params - The account to read (default: the primary signer's account).
    * @returns The point-in-time account snapshot.
@@ -193,6 +191,19 @@ export class AccountVertical {
     params?: AccountRetrieveParams,
   ): Promise<AccountRetrieveResult> {
     return retrieveAccount(this.host, params)
+  }
+
+  /**
+   * List the ledger entries an account owns whose reserve another account
+   * holds (trust lines, MPTokens, credentials...). No signer required.
+   *
+   * @param params - The account (default: the primary signer's account).
+   * @returns Each entry's type, index, and sponsor, with the entry itself.
+   */
+  public async listSponsored(
+    params?: AccountListSponsoredParams,
+  ): Promise<AccountListSponsoredResult> {
+    return listSponsoredEntries(this.host, params)
   }
 
   /**
@@ -269,6 +280,7 @@ export class AccountVertical {
       {
         from: params.destination,
         fee: options?.fee,
+        sponsor: options?.sponsor,
         dryRun: options?.dryRun,
       },
     )
@@ -279,56 +291,32 @@ export class AccountVertical {
    * account, then enable rippling. The any-network counterpart to {@link fund};
    * the account must be signable by this client (e.g. from {@link create}).
    *
-   * @param params - The destination and optional XRP amount (default: base reserve).
+   * With `sponsored: true` the operator keeps the new account's base reserve
+   * instead of sending it: the account is created holding 1 drop, with the
+   * operator as its sponsor, and the operator's own reserve grows by one base
+   * reserve while it sponsors the account. The `defaultRipple` step is then
+   * skipped unless asked for, and when it runs the operator pays its fee.
+   *
+   * @param params - The destination, the XRP amount, and whether the operator
+   * sponsors the account (see {@link AccountActivateParams}).
    * @param options - Fee override for the transactions, and quarantine
    * auto-release for the funding payment (see {@link AccountActivateOptions}).
-   * @returns The result of the `defaultRipple` settings change, carrying any
+   * @returns The result of the `defaultRipple` settings change (of the funding
+   * payment when that step is skipped), carrying any
    * `quarantineReleaseIntentIds` proposed for the funding payment.
+   * @throws {@link IntentValidationError} if `sponsored` is set and the
+   * destination already exists, or is combined with the `sponsor` option.
    */
   public async activate(
     params: AccountActivateParams,
     options?: AccountActivateOptions,
   ): Promise<SubmissionResult<undefined>> {
-    const operator = this.host.resolveAccount()
-    // Default to the base reserve plus a buffer so the new account can afford
-    // the follow-up defaultRipple transaction's fee without dropping below it.
-    // Added in decimal, not floating point: `reserve_base_xrp` is a JSON number,
-    // and a fractional reserve makes IEEE754 addition produce artifacts that
-    // toDrops rejects outright (a 1.03 reserve yields '2.0300000000000002',
-    // which throws "too many decimal places" and breaks every activation).
-    const amountXrp =
-      params.amount ??
-      new BigNumber(await this.baseReserveXrp())
-        .plus(ACTIVATION_BUFFER_XRP)
-        .toString()
-    const payment: Payment = {
-      TransactionType: 'Payment',
-      Account: operator.address,
-      Destination: params.destination,
-      Amount: toDrops(amountXrp),
-    }
-    const funded = await submitTransaction(this.host, {
-      transaction: payment,
-      account: operator,
-      fee: options?.fee,
-      dryRun: options?.dryRun,
-      idempotencyKey: options?.idempotencyKey,
-      autoReleaseQuarantine: options?.autoReleaseQuarantine,
+    return activateAccount(this.host, {
+      params,
+      options,
+      setDefaultRipple: async (setOptions) =>
+        this.set({ defaultRipple: true }, setOptions),
     })
-    const result = await this.set(
-      { defaultRipple: true },
-      {
-        from: params.destination,
-        fee: options?.fee,
-        dryRun: options?.dryRun,
-      },
-    )
-    // The settings change is the result, but the release intents belong to the
-    // funding payment: hand them back so the caller can track them.
-    return {
-      ...result,
-      quarantineReleaseIntentIds: funded.quarantineReleaseIntentIds,
-    }
   }
 
   /**
@@ -346,7 +334,7 @@ export class AccountVertical {
     params: AccountSetParams,
     options?: AccountWriteOptions,
   ): Promise<SubmissionResult<undefined>> {
-    const { from, fee, dryRun, idempotencyKey } = options ?? {}
+    const { from, fee, dryRun, idempotencyKey, sponsor } = options ?? {}
     const account = this.host.resolveAccount(from)
     const { setFlag, clearFlag } = resolveFlags(params)
     const tx: AccountSet = {
@@ -378,6 +366,7 @@ export class AccountVertical {
       fee,
       dryRun,
       idempotencyKey,
+      sponsor,
     })
     return withIntent(result, undefined)
   }
@@ -426,6 +415,7 @@ export class AccountVertical {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -475,6 +465,7 @@ export class AccountVertical {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       partyRefs: partyRefsOf({
@@ -483,25 +474,6 @@ export class AccountVertical {
       }),
     })
     return withIntent(result, undefined)
-  }
-
-  /**
-   * Fetch the network's base reserve (in XRP) from `server_info`.
-   *
-   * @returns The base reserve as an XRP string.
-   * @throws {@link SimpleXRPLError} if the base reserve is not reported.
-   */
-  private async baseReserveXrp(): Promise<number> {
-    const info = await this.host.ledger.request<{
-      result: { info: { validated_ledger?: { reserve_base_xrp?: number } } }
-    }>({ command: 'server_info' })
-    const reserve = info.result.info.validated_ledger?.reserve_base_xrp
-    if (reserve === undefined) {
-      throw new SimpleXRPLError(
-        'Could not determine the base reserve from server_info',
-      )
-    }
-    return reserve
   }
 }
 

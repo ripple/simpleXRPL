@@ -38,6 +38,8 @@ is rejected.
 | `PermissionedDomainDelete` | signs locally | raw fallback¹ | raw fallback¹ |
 | `PermissionedDomainSet` | signs locally | raw fallback¹ | raw fallback¹ |
 | `SetRegularKey` | signs locally | raw fallback¹ | raw fallback¹ |
+| `SponsorshipSet` | signs locally | **native** | raw fallback¹ |
+| `SponsorshipTransfer` | signs locally | raw fallback¹ | raw fallback¹ |
 | `TrustSet` | signs locally | **native** | **native** |
 
 ¹ **raw fallback** applies only when raw signing is enabled on that custodian
@@ -67,6 +69,7 @@ above to see how a given method routes on each connector.
 | `credential` | `CredentialAccept`, `CredentialCreate`, `CredentialDelete` |
 | `domain` | `PermissionedDomainDelete`, `PermissionedDomainSet` |
 | `iou` | `AccountSet`, `Clawback`, `OfferCancel`, `OfferCreate`, `Payment`, `TrustSet` |
+| `sponsorship` | `SponsorshipSet`, `SponsorshipTransfer` |
 | `token` | `Clawback`, `ConfidentialMPTClawback`, `ConfidentialMPTConvert`, `ConfidentialMPTConvertBack`, `ConfidentialMPTMergeInbox`, `ConfidentialMPTSend`, `MPTokenAuthorize`, `MPTokenIssuanceCreate`, `MPTokenIssuanceDestroy`, `MPTokenIssuanceSet`, `Payment` |
 | `xrp` | `OfferCancel`, `OfferCreate`, `Payment` |
 
@@ -119,6 +122,11 @@ operation in-process. Read operations emit no transactor and are omitted.
 | `Account.set()` | `AccountSet` | **native** | **native** |
 | `Account.setRegularKey()` | `SetRegularKey` | raw fallback¹ | raw fallback¹ |
 | `Account.depositPreauth()` | `DepositPreauth` | **native** | raw fallback¹ |
+| `Sponsorship.create()` | `SponsorshipSet` | **native** | raw fallback¹ |
+| `Sponsorship.update()` | `SponsorshipSet` | **native** | raw fallback¹ |
+| `Sponsorship.delete()` | `SponsorshipSet` | **native** | raw fallback¹ |
+| `Sponsorship.transfer()` | `SponsorshipTransfer` | raw fallback¹ | raw fallback¹ |
+| `Sponsorship.end()` | `SponsorshipTransfer` | raw fallback¹ | raw fallback¹ |
 
 ¹ **raw fallback** applies only when raw signing is enabled on that custodian
 (`allowRawSigning`); otherwise the operation is rejected with

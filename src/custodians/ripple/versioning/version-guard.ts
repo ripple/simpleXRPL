@@ -181,16 +181,22 @@ export class VersionGuard {
 
   /**
    * Assert the version can take a transactor as a native transaction order:
-   * the `v0_CreateTransactionOrder` intent, carrying the Custody operation of
-   * the same name.
+   * the `v0_CreateTransactionOrder` intent, carrying the Custody operation
+   * it maps to (by default, the one of the same name).
    *
    * @param transactor - The XRPL transaction type.
+   * @param operationType - The Custody operation it maps to, when its name
+   *   differs (a `SponsorshipSet` is `SponsorshipSetAsSponsor` or
+   *   `SponsorshipSetAsSponsee`).
    * @throws {@link UnsupportedInVersionError} if either is not accepted.
    */
-  public assertNativeTransaction(transactor: string): void {
+  public assertNativeTransaction(
+    transactor: string,
+    operationType: string = transactor,
+  ): void {
     const sdkMethod = `submitting ${transactor}`
     this.assertIntentType('v0_CreateTransactionOrder', sdkMethod)
-    this.assertXrplOperation(transactor, sdkMethod)
+    this.assertXrplOperation(operationType, sdkMethod)
   }
 
   /**

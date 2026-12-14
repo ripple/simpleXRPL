@@ -7,11 +7,12 @@ import type {
   Party,
   ReadAccount,
 } from '../domain/index.js'
+import type { SponsorableOptions } from '../sponsorship/types.js'
 
 import type { ConfidentialBalanceCiphertexts } from './token.confidential.types.js'
 
 /** Per-call options shared by the token operations. */
-export interface TokenWriteOptions {
+export interface TokenWriteOptions extends SponsorableOptions {
   /** Source account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 

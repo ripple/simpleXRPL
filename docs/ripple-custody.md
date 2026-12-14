@@ -341,6 +341,32 @@ account's approval policy.
   `failed.error` and the landed step in `committed`.
 - **Not covered yet:** confidential operations inside `batch.submit`.
 
+## Sponsorship
+
+The [sponsored fees and reserves](../README.md#sponsored-fees-and-reserves)
+methods work from a Ripple Custody account on an instance that has the
+sponsorship operations. No official release has them yet, only pre-release
+builds; on an instance whose version is known to lack them, each call throws
+`UnsupportedInVersionError` before anything is proposed.
+
+- **Budgets only.** Custody doesn't co-sign as a sponsor, and it can't add a
+  sponsor's signature to a transaction it signs. A Custody account is
+  sponsored through a budget the sponsor funded with `sponsorship.create`;
+  without one, or with a budget that requires the sponsor's signature, the
+  call throws `SignerCapabilityError` before anything is proposed.
+- **Native orders.** `sponsorship.create`, `update`, and `delete`, and the
+  `sponsor` option on other writes, go out as `v0_CreateTransactionOrder`
+  intents, so they pass through the account's approval policy.
+  `sponsorship.transfer` and `sponsorship.end` have no Custody operation yet
+  and need `allowRawSigning`.
+- **Fees.** Custody sets its own fee on the transactions it builds, which can
+  be well above the network minimum. A budget's `maxFeeDrops` must leave room
+  for it, or the ledger rejects the sponsored write.
+- **Reading back.** `sponsorship.create` reads the new budget after the intent
+  executes. Custody can take a few seconds to see a transaction it submitted,
+  so the returned `sponsorshipID` can be `undefined`; call
+  `sponsorship.retrieve` later to get it.
+
 ## Quarantined transfers
 
 Custody can hold an incoming transfer in quarantine. Until it is released, the

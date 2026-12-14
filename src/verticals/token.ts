@@ -161,6 +161,7 @@ export class Token {
       transaction: buildIssuance(account.address, params),
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -349,6 +350,7 @@ export class Token {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -395,6 +397,7 @@ export class Token {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       autoReleaseQuarantine: options?.autoReleaseQuarantine,
@@ -445,6 +448,7 @@ export class Token {
       transaction,
       account: issuer,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       partyRefs: partyRefsOf({ Holder: holder }),

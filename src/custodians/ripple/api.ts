@@ -52,6 +52,7 @@ import {
   buildProposeEnvelope,
   type ProposeEnvelopeContext,
 } from './mapping/propose-envelope.js'
+import { assertNativeOrderSupported } from './mapping/sponsorship.js'
 import { paginate } from './pagination.js'
 import type {
   CursorPage,
@@ -514,7 +515,7 @@ export class CustodyApi {
     transaction: Transaction,
     options: CustodyDryRunTransactionOptions = {},
   ): Promise<CustodyTransactionDryRun> {
-    this.versionGuard.assertNativeTransaction(transaction.TransactionType)
+    assertNativeOrderSupported(this.versionGuard, transaction)
     const reference = await this.resolveSender(
       transaction.Account,
       options.ledgerId,

@@ -2,6 +2,7 @@ import type { Payment } from 'xrpl'
 
 import type { PartyRefs } from '../../../domain/index.js'
 import type { components } from '../../../generated/custody.js'
+import { TF_SPONSOR_CREATED_ACCOUNT } from '../../../sponsorship/rules.js'
 
 import { toPaymentCurrency } from './currency.js'
 import { toDestination } from './destination.js'
@@ -28,15 +29,31 @@ function assertRepresentable(tx: Payment): void {
       unsupported('Payment', field)
     }
   }
-  if (tx.Flags !== undefined && tx.Flags !== 0) {
+  const flags = tx.Flags ?? 0
+  if (flags !== 0 && !isSponsorCreatedAccount(tx)) {
     unsupported('Payment', 'Flags')
   }
 }
 
 /**
+ * Whether a payment creates its destination account on the sender's reserve
+ * (`tfSponsorCreatedAccount`, and no other flag). Custody carries that flag
+ * alone, on an XRP payment.
+ *
+ * @param tx - The `Payment` transaction.
+ * @returns `true` when that is the only flag set.
+ */
+export function isSponsorCreatedAccount(tx: Payment): boolean {
+  return (
+    typeof tx.Amount === 'string' && tx.Flags === TF_SPONSOR_CREATED_ACCOUNT
+  )
+}
+
+/**
  * Map an xrpl `Payment` to Custody's native operation. Custody has no
  * slot for cross-currency paths (`SendMax`, `Paths`, `DeliverMin`,
- * `DeliverMax`), `InvoiceID`, `CredentialIDs`, `DomainID`, or any `tf*` flag.
+ * `DeliverMax`), `InvoiceID`, `CredentialIDs`, `DomainID`, or any `tf*` flag
+ * but `tfSponsorCreatedAccount` on an XRP payment.
  *
  * @param tx - The `Payment` transaction.
  * @param refs - The Custody references its addresses were resolved from.
@@ -55,6 +72,9 @@ export function mapPayment(
       destination,
       amount,
       destinationTag: tx.DestinationTag,
+      flags: isSponsorCreatedAccount(tx)
+        ? ['tfSponsorCreatedAccount']
+        : undefined,
     }
   }
   // An MPT `value` is already an integer count of base units; only an

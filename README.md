@@ -12,10 +12,10 @@ abstraction: **local** (`xrpl` wallets), **Ripple Custody**, **Palisade**, and
 boundary (a built-in AWS KMS adapter ships at `simplexrpl/aws-kms`; other devices
 implement the same `ExternalSigner` seam). Reads go straight through `xrpl`.
 
-The SDK ships six business-intent verticals — `xrp`, `iou`, `token`,
-`credential`, `domain`, and `account` — behind a single `SimpleXRPL.init(...)`
-entry point. `client.batch` submits operations from any of them as one
-transaction.
+The SDK ships seven business-intent verticals — `xrp`, `iou`, `token`,
+`credential`, `domain`, `account`, and `sponsorship` — behind a single
+`SimpleXRPL.init(...)` entry point. `client.batch` submits operations from any
+of them as one transaction.
 
 > **Status:** pre-1.0 and under active development. The public API may still
 > change between releases.
@@ -290,6 +290,69 @@ const { data } = await client.token.retrieveConfidentialBalance({
   account submits can't carry confidential operations.
 
 See [`examples/15-confidential-mpt.ts`](./examples/15-confidential-mpt.ts).
+
+## Sponsored fees and reserves
+
+On a ledger with the Sponsored Fees and Reserves amendment, one account (the
+sponsor) can pay another account's transaction fees, and carry the reserve for
+the objects it owns.
+
+Every write method takes a `sponsor` option. The fee is sponsored by default;
+the reserve is too, for a write that creates a ledger object:
+
+```ts
+await client.token.authorize(
+  { mptIssuanceId },
+  { from: alice, sponsor: { account: operator } },
+)
+```
+
+A sponsor authorizes this in one of two ways:
+
+- **A budget.** The sponsor funds a `Sponsorship` object for the sponsee ahead
+  of time, and sponsored writes draw on it without the sponsor signing again:
+
+  ```ts
+  await client.sponsorship.create({
+    sponsee: alice,
+    feeBudget: '1', // XRP the sponsee's fees can draw on
+    maxFeeDrops: '100', // cap per transaction
+    reserveCount: 5, // objects whose reserve the sponsor carries
+  })
+  ```
+
+  `sponsorship.update`, `delete`, `retrieve`, and `list` manage it. When a
+  budget exists it always governs: the SDK checks before sending that it
+  covers the write.
+
+- **A co-signature.** With no budget, or when the budget was created with
+  `requireSignForFee` / `requireSignForReserve`, the sponsor signs each
+  transaction too. The SDK adds that signature itself when the sponsee is on a
+  local or external signer and the sponsor is one of the client's accounts on
+  such a signer. Otherwise the call throws before anything is sent.
+
+The sponsor can also carry an account's base reserve. `account.activate` with
+`sponsored: true` creates an account that holds as little as one drop:
+
+```ts
+await client.account.activate({ destination: newAddress, sponsored: true })
+```
+
+To move an existing object or account onto a sponsor, the new sponsor and the
+owner call `sponsorship.transfer`. `sponsorship.end` ends a sponsorship, from
+either side, and checks first that the owner can carry the reserve itself.
+`account.retrieve` reports an account's sponsor and how its reserve splits, and
+`account.listSponsored` lists the objects someone else sponsors for it.
+
+Each signer handles sponsored writes differently:
+
+- **Local and external signers** do all of the above.
+- **Ripple Custody** works through budgets only: Custody doesn't co-sign. See
+  [Sponsorship](./docs/ripple-custody.md#sponsorship) in the Custody guide.
+- **Palisade** can't carry a sponsor on its native operations, so a sponsored
+  write needs `allowRawSigning`.
+
+A write inside a Batch can't take the `sponsor` option.
 
 ## Native operations and the raw-signing fallback
 

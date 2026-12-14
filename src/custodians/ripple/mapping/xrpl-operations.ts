@@ -16,11 +16,12 @@ import {
 } from './mpt-operations.js'
 import { mapOfferCreate } from './offer-create.js'
 import { mapPayment } from './payment.js'
+import { mapSponsorshipSet } from './sponsorship.js'
 import { mapTrustSet } from './trust-set.js'
 
 type XrplOperation = components['schemas']['Core_XrplOperation']
 
-/** The 11 XRPL transactors Custody models natively (its `nativeOps` set). */
+/** The XRPL transactors Custody models natively (its `nativeOps` set). */
 export const NATIVE_XRPL_TRANSACTORS: ReadonlySet<
   Transaction['TransactionType']
 > = new Set([
@@ -34,12 +35,13 @@ export const NATIVE_XRPL_TRANSACTORS: ReadonlySet<
   'MPTokenIssuanceSet',
   'OfferCreate',
   'Payment',
+  'SponsorshipSet',
   'TrustSet',
 ])
 
 /**
  * Map a built xrpl transaction to Custody's native operation shape — the
- * per-transactor switch. Only the 11 transactors in
+ * per-transactor switch. Only the transactors in
  * {@link NATIVE_XRPL_TRANSACTORS} are supported; within a supported
  * transactor, fields Custody's schema has no slot for throw
  * {@link SignerCapabilityError} rather than being silently dropped.
@@ -79,6 +81,8 @@ export function txToOperation(
       return mapOfferCreate(tx)
     case 'Payment':
       return mapPayment(tx, refs)
+    case 'SponsorshipSet':
+      return mapSponsorshipSet(tx)
     case 'TrustSet':
       return mapTrustSet(tx)
     default:

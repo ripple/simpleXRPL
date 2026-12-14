@@ -9,6 +9,7 @@ import { buildCustomProperties } from './custom-properties.js'
 import { toFeeStrategy } from './fee-strategy.js'
 import { toMemos } from './memos.js'
 import { buildProposeEnvelope } from './propose-envelope.js'
+import { toSponsorshipParams } from './sponsorship.js'
 import { txToOperation } from './xrpl-operations.js'
 
 type ProposeIntentBody = components['schemas']['Core_UserSigned']
@@ -78,6 +79,8 @@ export interface TransactionOrderFields {
   readonly sourceTag?: number
   /** The order's own custom properties; none by default. */
   readonly customProperties?: components['schemas']['Core_StringsMap']
+  /** Who pays the order's fee and reserve, when another account does. */
+  readonly sponsorship?: components['schemas']['Core_XrplSponsorshipParams']
 }
 
 /**
@@ -101,6 +104,7 @@ export function transactionOrderPayload(
       memos: Array.from(fields.memos ?? []),
       sourceTag: fields.sourceTag,
       operation: fields.operation,
+      sponsorship: fields.sponsorship,
       type: 'XRPL',
     },
     customProperties: fields.customProperties ?? {},
@@ -138,6 +142,7 @@ export function buildTransactionOrderPayload(
       memos: toMemos(options.transaction),
       sourceTag: options.transaction.SourceTag,
       customProperties,
+      sponsorship: toSponsorshipParams(options.transaction),
     }),
     intentId,
     customProperties,

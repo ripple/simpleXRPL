@@ -27,7 +27,7 @@ import {
 const MPT_ID = '00000001ABCDEF0123456789ABCDEF0123456789ABCDEF01'
 
 describe('NATIVE_XRPL_TRANSACTORS', () => {
-  it('lists exactly the 11 transactors Custody models natively', () => {
+  it('lists exactly the transactors Custody models natively', () => {
     const sortAlpha = (values: readonly string[]): string[] =>
       Array.from(values).sort((first, second) => first.localeCompare(second))
     expect(sortAlpha(Array.from(NATIVE_XRPL_TRANSACTORS))).toEqual(
@@ -42,6 +42,7 @@ describe('NATIVE_XRPL_TRANSACTORS', () => {
         'MPTokenIssuanceSet',
         'OfferCreate',
         'Payment',
+        'SponsorshipSet',
         'TrustSet',
       ]),
     )

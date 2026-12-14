@@ -2,6 +2,7 @@ import type {
   Batch,
   BatchSigner,
   ConfidentialBatchOperation,
+  SponsorSignature,
   Transaction,
   TxResponse,
 } from 'xrpl'
@@ -223,6 +224,14 @@ export interface SubmissionContext {
    * backend with no such references never receives any.
    */
   readonly partyRefs?: PartyRefs
+
+  /**
+   * The sponsor's account, when a sponsored write needs its co-signature (no
+   * budget covers it). The account's signer signs first; the sponsor's
+   * signer then adds `SponsorSignature`. Set only for local and external
+   * signers, which sign the SDK's transaction themselves.
+   */
+  readonly sponsorCosigner?: Account
 }
 
 /**
@@ -336,6 +345,18 @@ export interface BatchSignRequest {
   readonly batch: Batch
 
   /** The inner-transaction account this signature is given on behalf of. */
+  readonly account: Account
+}
+
+/**
+ * A request for a sponsor's co-signature on a transaction its sponsee has
+ * already signed.
+ */
+export interface SponsorSignRequest {
+  /** The sponsee-signed transaction, naming the sponsor in `Sponsor`. */
+  readonly transaction: Transaction
+
+  /** The sponsor's account, held by the custodian asked to sign. */
   readonly account: Account
 }
 
@@ -466,6 +487,15 @@ export interface Custodian {
    * account submits. Absent on backends that cannot co-sign a Batch.
    */
   readonly signBatch?: (request: BatchSignRequest) => Promise<BatchSigner>
+
+  /**
+   * Co-sign a sponsored transaction as its sponsor, for one of this
+   * custodian's accounts. Absent on backends that cannot: a sponsee's write
+   * then needs a budget the sponsor funded instead.
+   */
+  readonly signAsSponsor?: (
+    request: SponsorSignRequest,
+  ) => Promise<SponsorSignature>
 
   /**
    * Submit a whole Batch and block until the outer transaction is validated.

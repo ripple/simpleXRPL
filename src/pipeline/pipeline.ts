@@ -9,10 +9,15 @@ import type {
   SubmissionHandle,
   SubmissionResult,
 } from '../domain/index.js'
-import { IntentValidationError } from '../errors.js'
+import { IntentValidationError, SignerCapabilityError } from '../errors.js'
 import { uuidV7 } from '../ids/index.js'
+import { PENDING_SPONSOR_SIGNATURE } from '../sponsorship/cosign.js'
+import { assertBudgetFee, resolveSponsor } from '../sponsorship/resolve.js'
+import type { ResolvedSponsor, SponsorRequest } from '../sponsorship/resolve.js'
+import { SPF_SPONSOR_FEE } from '../sponsorship/rules.js'
 
 import { dispatch, isNativePath } from './dispatch.js'
+import type { SubmissionPath } from './dispatch.js'
 import type { SubmissionHost } from './host.js'
 
 /**
@@ -56,6 +61,13 @@ export interface SubmitRequest {
    * by field (see `resolveParty`).
    */
   readonly partyRefs?: PartyRefs
+
+  /**
+   * Have another account pay this write's fee and reserve. The pipeline adds
+   * `Sponsor` and `SponsorFlags`, and works out whether a budget covers the
+   * write or the sponsor must co-sign.
+   */
+  readonly sponsor?: SponsorRequest
 }
 
 /**
@@ -81,6 +93,11 @@ export async function submitTransaction(
   if (host.capture !== undefined) {
     // Capture mode (see SubmissionHost.capture): validate as usual, then hand
     // the built submission to the host instead of signing it.
+    if (request.sponsor !== undefined) {
+      throw new IntentValidationError(
+        'The sponsor option is not supported on a write inside a Batch.',
+      )
+    }
     validateProtocol(request.transaction)
     return host.capture(request)
   }
@@ -133,15 +150,8 @@ async function prepareSubmission(
   resolved: Transaction
   context: SubmissionContext
 }> {
-  const { transaction, account } = request
-  validateProtocol(transaction)
-  const path = dispatch(account, transaction.TransactionType)
-
-  // Local and raw paths sign an SDK-resolved transaction; native custody paths
-  // let the custodian own network fields.
-  const resolved = isNativePath(path)
-    ? transaction
-    : await host.ledger.autofill(transaction)
+  const { account } = request
+  const { resolved, sponsored } = await resolveTransaction(host, request)
 
   const idempotencyKey = request.idempotencyKey ?? uuidV7()
   const context: SubmissionContext = {
@@ -155,8 +165,129 @@ async function prepareSubmission(
     async: request.async,
     autoReleaseQuarantine: request.autoReleaseQuarantine,
     partyRefs: request.partyRefs,
+    sponsorCosigner: sponsored?.cosigner,
   }
   return { account, resolved, context }
+}
+
+/**
+ * Add the sponsor fields of a sponsored write, validate it, choose its path,
+ * and fill its network fields where the SDK signs it (Local and raw paths; a
+ * native custody path lets the custodian own them). A co-signing sponsor's
+ * signature is priced in, and a budget's fee limits are checked against the
+ * fee.
+ *
+ * @param host - The client subset the pipeline runs against.
+ * @param request - The transaction, account, and sponsor option.
+ * @returns The transaction to sign or hand to the custodian, and how a
+ * sponsored write is authorized.
+ * @throws {@link IntentValidationError} if protocol validation fails, or the
+ * fee breaks the budget's limits.
+ * @throws {@link SignerCapabilityError} if the custodian cannot sign the
+ * transactor, or a co-signature is needed on a path that cannot carry one.
+ */
+async function resolveTransaction(
+  host: SubmissionHost,
+  request: SubmitRequest,
+): Promise<{ resolved: Transaction; sponsored?: ResolvedSponsor }> {
+  const { account } = request
+  const sponsored = await applySponsor(host, request)
+  const transaction = withPendingSignature(
+    sponsored?.transaction ?? request.transaction,
+    sponsored,
+  )
+  validateProtocol(transaction)
+  const path = dispatch(account, transaction.TransactionType, {
+    sponsored: sponsored !== undefined,
+  })
+  const cosigns = sponsored?.cosigner !== undefined
+  if (cosigns) {
+    assertCosignCarried(path, transaction.TransactionType)
+  }
+  if (isNativePath(path)) {
+    return { resolved: transaction, sponsored }
+  }
+  const resolved = await host.ledger.autofill(
+    transaction,
+    undefined,
+    cosigns ? 1 : undefined,
+  )
+  assertFitsBudget(resolved, sponsored?.budget)
+  return { resolved, sponsored }
+}
+
+/**
+ * Work out a sponsored write's sponsor fields and authorization.
+ *
+ * @param host - The client subset the pipeline runs against.
+ * @param request - The transaction, account, and sponsor option.
+ * @returns How it is authorized, or `undefined` for an unsponsored write.
+ */
+async function applySponsor(
+  host: SubmissionHost,
+  request: SubmitRequest,
+): Promise<ResolvedSponsor | undefined> {
+  const { sponsor } = request
+  if (sponsor === undefined) {
+    return undefined
+  }
+  return resolveSponsor(host, request.account, {
+    transaction: request.transaction,
+    sponsor,
+  })
+}
+
+/**
+ * Hold the place of the sponsor's signature on a write it must co-sign (see
+ * {@link PENDING_SPONSOR_SIGNATURE}).
+ *
+ * @param transaction - The sponsored transaction.
+ * @param sponsored - How it is authorized.
+ * @returns The transaction, with the placeholder when the sponsor co-signs.
+ */
+function withPendingSignature(
+  transaction: Transaction,
+  sponsored: ResolvedSponsor | undefined,
+): Transaction {
+  return sponsored?.cosigner === undefined
+    ? transaction
+    : { ...transaction, SponsorSignature: { ...PENDING_SPONSOR_SIGNATURE } }
+}
+
+/**
+ * Refuse a sponsor's co-signature on a path that cannot carry one: only the
+ * Local and external signers sign the SDK's own transaction.
+ *
+ * @param path - The dispatched path.
+ * @param transactor - The transaction type, for the error.
+ * @throws {@link SignerCapabilityError} on any other path.
+ */
+function assertCosignCarried(path: SubmissionPath, transactor: string): void {
+  if (path !== 'local' && path !== 'external') {
+    throw new SignerCapabilityError(
+      `The sponsor must co-sign this ${transactor}, which the ${path} path ` +
+        'cannot carry. Have the sponsor fund a budget with ' +
+        '`sponsorship.create`.',
+    )
+  }
+}
+
+/**
+ * Check a fee-sponsored transaction's fee against the budget paying it.
+ *
+ * @param transaction - The autofilled transaction.
+ * @param budget - The budget, when one pays without a co-signature.
+ * @throws {@link IntentValidationError} if the fee breaks the budget's limits.
+ */
+function assertFitsBudget(
+  transaction: Transaction,
+  budget: ResolvedSponsor['budget'],
+): void {
+  // eslint-disable-next-line no-bitwise -- SponsorFlags is a bitmask.
+  const feeSponsored = ((transaction.SponsorFlags ?? 0) & SPF_SPONSOR_FEE) !== 0
+  if (budget !== undefined && feeSponsored) {
+    assertBudgetFee(budget, transaction.Fee ?? '0')
+  }
 }
 
 /**

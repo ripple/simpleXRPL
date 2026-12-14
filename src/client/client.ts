@@ -17,6 +17,7 @@ import {
   Credential,
   Domain,
   IOU,
+  Sponsorship,
   Token,
   XRP,
 } from '../verticals/index.js'
@@ -114,6 +115,9 @@ export class SimpleXRPLClient implements SubmissionHost {
   /** Account settings, regular key, and deposit preauthorization. */
   public readonly account: AccountVertical
 
+  /** Sponsorship budgets, and moving or ending reserve sponsorship (XLS-68). */
+  public readonly sponsorship: Sponsorship
+
   /** Several operations submitted as one Batch transaction. */
   public readonly batch: Batch
 
@@ -161,6 +165,7 @@ export class SimpleXRPLClient implements SubmissionHost {
     this.credential = new Credential(this)
     this.domain = new Domain(this)
     this.account = new AccountVertical(this)
+    this.sponsorship = new Sponsorship(this)
     this.batch = new Batch(this)
     this.intent = new IntentInspector(this.signers, this.ledger)
     if (state.primarySigner instanceof RippleCustody) {

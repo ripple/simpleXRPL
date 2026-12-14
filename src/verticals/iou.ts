@@ -18,6 +18,7 @@ import {
 } from '../pipeline/party.js'
 import { listBookOffers } from '../reads/offers.js'
 import type { ListOffersResult } from '../reads/offers.js'
+import { sponsorForStep } from '../sponsorship/resolve.js'
 
 import {
   assertClawbackEnabled,
@@ -117,11 +118,13 @@ export class IOU {
         transaction: buildAccountSet(issuer.address),
         account: issuer,
         dryRun: options?.dryRun,
+        sponsor: sponsorForStep(this.host, issuer, options?.sponsor),
       },
       {
         transaction: buildMaxTrustSet(holder.address, currency, issuer.address),
         account: holder,
         dryRun: options?.dryRun,
+        sponsor: sponsorForStep(this.host, holder, options?.sponsor),
       },
     ]
     if (params.amount !== undefined) {
@@ -137,6 +140,7 @@ export class IOU {
         account: issuer,
         dryRun: options?.dryRun,
         autoReleaseQuarantine: options?.autoReleaseQuarantine,
+        sponsor: sponsorForStep(this.host, issuer, options?.sponsor),
       })
     }
     const results = await runMultiStep(this.host, steps)
@@ -223,6 +227,7 @@ export class IOU {
       transaction,
       account: issuer,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -321,6 +326,7 @@ export class IOU {
       transaction,
       account: issuer,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       partyRefs: partyRefsOf({ Holder: holder }),
@@ -366,6 +372,7 @@ export class IOU {
       transaction,
       account: issuer,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       autoReleaseQuarantine: options?.autoReleaseQuarantine,
@@ -432,6 +439,7 @@ export class IOU {
       transaction,
       account: issuer,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -464,6 +472,7 @@ export class IOU {
         }),
         account: issuer,
         fee: options?.fee,
+        sponsor: options?.sponsor,
         dryRun: options?.dryRun,
       })),
     )
@@ -505,6 +514,7 @@ export class IOU {
       transaction,
       account: issuer,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })

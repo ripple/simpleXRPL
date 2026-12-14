@@ -4,6 +4,7 @@ import type {
   Party,
   ReadAccount,
 } from '../domain/index.js'
+import type { SponsorableOptions } from '../sponsorship/types.js'
 
 /**
  * The locally-generated credentials returned by `Account.create`. Nothing is
@@ -65,13 +66,32 @@ export interface AccountActivateParams {
    * XRP to send.
    *
    * @defaultValue The network's base reserve plus a small buffer (so the new
-   *   account can afford its own follow-up `defaultRipple` transaction).
+   *   account can afford its own follow-up `defaultRipple` transaction); 1
+   *   drop when `sponsored`.
    */
   readonly amount?: string
+  /**
+   * Create the account on the operator's reserve: the operator keeps the base
+   * reserve (it stays locked on the operator's balance) instead of sending
+   * it, and is recorded as the account's sponsor. The destination must not
+   * exist yet.
+   *
+   * @defaultValue `false`
+   */
+  readonly sponsored?: boolean
+  /**
+   * Enable rippling on the new account (an `AccountSet` it submits). On a
+   * sponsored account the operator pays that transaction's fee, which needs
+   * the operator on a local or external signer, or a sponsorship budget it
+   * funded for the account.
+   *
+   * @defaultValue `true`, or `false` when `sponsored`
+   */
+  readonly defaultRipple?: boolean
 }
 
 /** Per-call options shared by the account operations. */
-export interface AccountWriteOptions {
+export interface AccountWriteOptions extends SponsorableOptions {
   /** Source account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 
@@ -196,6 +216,63 @@ export interface AccountData {
   readonly ownerCount: number
   /** Account flags as booleans, as reported by `account_flags`. */
   readonly flags: Readonly<Record<string, boolean>>
+  /** The account holding this account's base reserve, or `null` when it holds its own. */
+  readonly sponsor: string | null
+  /** How many of the account's entries another account holds the reserve for. */
+  readonly sponsoredOwnerCount: number
+  /** How many other accounts' entries this account holds the reserve for. */
+  readonly sponsoringOwnerCount: number
+  /** How many accounts this account holds the base reserve for. */
+  readonly sponsoringAccountCount: number
+  /**
+   * The XRP the account must keep, and what it is for, with sponsorship
+   * counted in. Absent when the server reports no reserve amounts.
+   */
+  readonly reserve?: AccountReserve
+}
+
+/**
+ * The XRP an account must keep (XRP strings). Sponsorship moves reserve from
+ * the sponsee to the sponsor: a sponsored account's base reserve is its
+ * sponsor's, and so is the reserve of each sponsored entry.
+ */
+export interface AccountReserve {
+  /** The account's own base reserve; `'0'` when a sponsor holds it. */
+  readonly base: string
+  /** The reserve for the entries it owns less those sponsored, plus those it sponsors. */
+  readonly owner: string
+  /** The base reserves of the accounts it sponsors. */
+  readonly sponsoring: string
+  /** The sum of the three. */
+  readonly total: string
+}
+
+/** Parameters for {@link AccountVertical.listSponsored}. */
+export interface AccountListSponsoredParams {
+  /**
+   * The account whose sponsored entries to list.
+   *
+   * @defaultValue The primary signer's account.
+   */
+  readonly account?: ReadAccount
+}
+
+/** One ledger entry an account owns whose reserve another account holds. */
+export interface SponsoredEntry {
+  /** The entry's type (`RippleState`, `MPToken`, `Credential`...). */
+  readonly type: string
+  /** The entry's ledger index (usable as `objectID`). */
+  readonly index: string
+  /** The account holding its reserve. */
+  readonly sponsor: string
+  /** The entry as the ledger returns it. */
+  readonly entry: Readonly<Record<string, unknown>>
+}
+
+/** Result of {@link AccountVertical.listSponsored}. */
+export interface AccountListSponsoredResult {
+  /** The sponsored entries. */
+  readonly data: SponsoredEntry[]
 }
 
 /** Result of {@link AccountVertical.retrieve}. */
