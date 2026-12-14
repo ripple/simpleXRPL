@@ -1,3 +1,4 @@
+import { secp256k1 } from '@noble/curves/secp256k1'
 import { encodeForSigningSponsor } from 'ripple-binary-codec'
 import { sign, verify } from 'ripple-keypairs'
 import { ECDSA, SponsorshipSetFlags, Wallet } from 'xrpl'
@@ -176,8 +177,27 @@ describe('Palisade and sponsorship', () => {
   })
 })
 
+/**
+ * A sponsored `AccountSet` for a sponsor to co-sign.
+ *
+ * @param sponsor - The sponsor's address.
+ * @returns The transaction.
+ */
+function toCosign(sponsor: string): AccountSet {
+  return {
+    TransactionType: 'AccountSet',
+    Account: ALICE,
+    Sponsor: sponsor,
+    SponsorFlags: 1,
+    Sequence: 1,
+    Fee: '12',
+    SigningPubKey: '00',
+    TxnSignature: '00',
+  }
+}
+
 describe('ExternalSigner.signAsSponsor', () => {
-  it('signs the transaction under the sponsor prefix', async () => {
+  it('signs the transaction under the sponsor prefix (ed25519)', async () => {
     const key = Wallet.generate(ECDSA.ed25519)
     const external = await ExternalSigner.create({
       signer: {
@@ -191,16 +211,34 @@ describe('ExternalSigner.signAsSponsor', () => {
       },
     })
     const [account] = await external.listAccounts()
-    const tx: AccountSet = {
-      TransactionType: 'AccountSet',
-      Account: ALICE,
-      Sponsor: account.address,
-      SponsorFlags: 1,
-      Sequence: 1,
-      Fee: '24',
-      SigningPubKey: '00',
-      TxnSignature: '00',
-    }
+    const tx = toCosign(account.address)
+    const signature = await external.signAsSponsor({ transaction: tx, account })
+    expect(signature.SigningPubKey).toBe(key.publicKey)
+    expect(
+      verify(
+        encodeForSigningSponsor(tx),
+        signature.TxnSignature as string,
+        key.publicKey,
+      ),
+    ).toBe(true)
+  })
+
+  it('signs the transaction under the sponsor prefix (secp256k1)', async () => {
+    const key = Wallet.generate(ECDSA.secp256k1)
+    // XRPL prefixes a secp256k1 private key with `00`.
+    const privateKey = Buffer.from(key.privateKey.slice(2), 'hex')
+    const external = await ExternalSigner.create({
+      signer: {
+        algorithm: 'secp256k1',
+        publicKey: async () => key.publicKey,
+        async signDigest(digest: Uint8Array) {
+          const { r, s } = secp256k1.sign(digest, privateKey)
+          return { r, s }
+        },
+      },
+    })
+    const [account] = await external.listAccounts()
+    const tx = toCosign(account.address)
     const signature = await external.signAsSponsor({ transaction: tx, account })
     expect(signature.SigningPubKey).toBe(key.publicKey)
     expect(

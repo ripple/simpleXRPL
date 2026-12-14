@@ -9,13 +9,13 @@ import {
 import type { SubmissionHost } from '../pipeline/host.js'
 import { ledgerEntryNode } from '../reads/read-helpers.js'
 
+import { reserveByDefault } from './reserve-default.js'
 import {
   LSF_REQUIRE_SIGN_FOR_FEE,
   LSF_REQUIRE_SIGN_FOR_RESERVE,
   RESERVE_SPONSORABLE,
   SPF_SPONSOR_FEE,
   SPF_SPONSOR_RESERVE,
-  reserveByDefault,
 } from './rules.js'
 import type { SponsorOption } from './types.js'
 
@@ -42,7 +42,10 @@ export interface ResolvedSponsor {
   readonly sponsor: string
   /** The sponsor's account, when it must co-sign; absent on a budget. */
   readonly cosigner?: Account
-  /** The budget the write draws on, when there is one and no co-signature. */
+  /**
+   * The budget the write draws on, when there is one. It governs even when the
+   * sponsor co-signs.
+   */
   readonly budget?: LedgerEntry.Sponsorship
 }
 
@@ -139,7 +142,13 @@ export async function resolveSponsor(
   request: { transaction: Transaction; sponsor: SponsorRequest },
 ): Promise<ResolvedSponsor> {
   const { transaction } = request
-  const needs = readNeeds(host, account, request)
+  const reserve =
+    request.sponsor.reserve ??
+    (await reserveByDefault(host, account.address, transaction))
+  const needs = readNeeds(host, account, {
+    transaction,
+    sponsor: { ...request.sponsor, reserve },
+  })
   const sponsored: Transaction = {
     ...transaction,
     Sponsor: needs.sponsor,
@@ -155,6 +164,7 @@ export async function resolveSponsor(
   return {
     transaction: sponsored,
     sponsor: needs.sponsor,
+    budget,
     cosigner: cosignerFor(host, needs.sponsor, {
       sponsee: account,
       hasBudget: budget !== undefined,
@@ -187,7 +197,7 @@ function readNeeds(
     )
   }
   const fee = option.fee ?? true
-  const reserve = option.reserve ?? reserveByDefault(type)
+  const reserve = option.reserve ?? false
   if (reserve && !RESERVE_SPONSORABLE.has(type)) {
     throw new IntentValidationError(
       `The reserve of a ${type} cannot be sponsored; pass \`reserve: false\` ` +
@@ -309,7 +319,7 @@ export function assertBudgetFee(
  * @throws {@link SignerCapabilityError} if this client cannot co-sign as the
  * sponsor, or the sponsee's signer cannot take a co-signature.
  */
-function cosignerFor(
+export function cosignerFor(
   host: SubmissionHost,
   sponsor: string,
   context: { sponsee: Account; hasBudget: boolean },

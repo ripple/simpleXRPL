@@ -25,7 +25,6 @@ export interface SponsorshipFixture {
   readonly autofilled: Array<{
     tx: Transaction
     signersCount?: number
-    sponsorSignersCount?: number
   }>
 
   /** Each submitted transaction, decoded. */
@@ -72,8 +71,8 @@ export async function sponsorshipClient(options?: {
   const submitted: Array<Record<string, unknown>> = []
   const requests: LedgerRequest[] = []
   const ledger: LedgerPort = {
-    async autofill(tx, signersCount, sponsorSignersCount) {
-      autofilled.push({ tx, signersCount, sponsorSignersCount })
+    async autofill(tx, signersCount) {
+      autofilled.push({ tx, signersCount })
       return { ...tx, Sequence: 1, Fee: '12', LastLedgerSequence: 100 }
     },
     submit: async (): Promise<SubmitResponse> =>

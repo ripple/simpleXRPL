@@ -346,8 +346,11 @@ account's approval policy.
 The [sponsored fees and reserves](../README.md#sponsored-fees-and-reserves)
 methods work from a Ripple Custody account on an instance that has the
 sponsorship operations. No official release has them yet, only pre-release
-builds; on an instance whose version is known to lack them, each call throws
-`UnsupportedInVersionError` before anything is proposed.
+builds. On an instance whose version is known to lack them, a sponsorship
+order (`sponsorship.create`, `update`, `delete`, or a write with the `sponsor`
+option that Custody takes natively) throws `UnsupportedInVersionError` before
+anything is proposed. A sponsored write that goes out by raw signing is not
+checked against the version: the ledger decides whether it is valid.
 
 - **Budgets only.** Custody doesn't co-sign as a sponsor, and it can't add a
   sponsor's signature to a transaction it signs. A Custody account is

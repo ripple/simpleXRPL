@@ -2,12 +2,16 @@ import BigNumber from 'bignumber.js'
 import type { Payment } from 'xrpl'
 
 import { toDrops } from '../amount/amount.js'
-import type { SubmissionResult } from '../domain/index.js'
-import { IntentValidationError, SimpleXRPLError } from '../errors.js'
+import type { Account, SubmissionResult } from '../domain/index.js'
+import {
+  AccountNotFoundError,
+  IntentValidationError,
+  SimpleXRPLError,
+} from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
 import { ledgerEntryNode } from '../reads/read-helpers.js'
-import { sponsorForStep } from '../sponsorship/resolve.js'
+import { cosignerFor, sponsorForStep } from '../sponsorship/resolve.js'
 import { TF_SPONSOR_CREATED_ACCOUNT } from '../sponsorship/rules.js'
 
 import type {
@@ -54,7 +58,7 @@ export async function activateAccount(
   const operator = host.resolveAccount()
   const sponsored = params.sponsored ?? false
   if (sponsored) {
-    await assertSponsorable(host, params.destination, options)
+    await assertSponsorable(host, params, options)
   }
   const funded = await submitTransaction(host, {
     transaction: await activationPayment(host, operator.address, params),
@@ -65,7 +69,7 @@ export async function activateAccount(
     idempotencyKey: options.idempotencyKey,
     autoReleaseQuarantine: options.autoReleaseQuarantine,
   })
-  if (!(params.defaultRipple ?? !sponsored)) {
+  if (!wantsDefaultRipple(params)) {
     return withIntent(funded, undefined)
   }
   const result = await request.setDefaultRipple({
@@ -138,20 +142,37 @@ async function defaultAmount(
 }
 
 /**
- * Refuse a sponsored activation that cannot work: an account that already
- * exists cannot be created on a sponsor's reserve (it moves its reserve with
- * `sponsorship.transfer` instead), and the operator is the sponsor.
+ * Whether the activation enables rippling on the new account: by default,
+ * unless it is sponsored.
+ *
+ * @param params - The caller's parameters.
+ * @returns `true` when it does.
+ */
+function wantsDefaultRipple(params: AccountActivateParams): boolean {
+  return params.defaultRipple ?? !(params.sponsored ?? false)
+}
+
+/**
+ * Refuse a sponsored activation that cannot work, before the account is
+ * created: an account that already exists cannot be created on a sponsor's
+ * reserve (it moves its reserve with `sponsorship.transfer` instead), the
+ * operator is the sponsor, and enabling rippling on the new account needs the
+ * operator's co-signature (the new account holds no XRP for the fee, and no
+ * budget can exist for it yet).
  *
  * @param host - The client.
- * @param destination - The account to create.
+ * @param params - The caller's parameters.
  * @param options - The caller's options.
- * @throws {@link IntentValidationError} if either applies.
+ * @throws {@link IntentValidationError} if the activation cannot work.
+ * @throws {@link SignerCapabilityError} if the operator cannot co-sign the
+ * new account's `defaultRipple` change.
  */
 async function assertSponsorable(
   host: SubmissionHost,
-  destination: string,
+  params: AccountActivateParams,
   options: AccountActivateOptions,
 ): Promise<void> {
+  const { destination } = params
   if (options.sponsor !== undefined) {
     throw new IntentValidationError(
       'A sponsored activation is sponsored by the operator; drop the ' +
@@ -165,6 +186,36 @@ async function assertSponsorable(
         "operator's reserve. Move its reserve with `sponsorship.transfer` " +
         'from that account instead.',
     )
+  }
+  if (wantsDefaultRipple(params)) {
+    cosignerFor(host, host.resolveAccount().address, {
+      sponsee: newAccount(host, destination),
+      hasBudget: false,
+    })
+  }
+}
+
+/**
+ * The account a sponsored activation creates, when it must sign its own
+ * `defaultRipple` change.
+ *
+ * @param host - The client.
+ * @param destination - The new account's address.
+ * @returns The account.
+ * @throws {@link IntentValidationError} if this client does not hold it.
+ */
+function newAccount(host: SubmissionHost, destination: string): Account {
+  try {
+    return host.resolveAccount(destination)
+  } catch (error) {
+    if (error instanceof AccountNotFoundError) {
+      throw new IntentValidationError(
+        `Enabling rippling on ${destination} needs it to be one of this ` +
+          "client's accounts; pass `defaultRipple: false`.",
+        { cause: error },
+      )
+    }
+    throw error
   }
 }
 

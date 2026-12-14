@@ -28,8 +28,8 @@ describe('the sponsor option', () => {
     expect(tx.Sponsor).toBe(sponsor.classicAddress)
     // AccountSet creates nothing, so only the fee is sponsored by default.
     expect(tx.SponsorFlags).toBe(1)
-    // The sponsor's signature is priced into the fee.
-    expect(autofilled[0].sponsorSignersCount).toBe(1)
+    // A single sponsor signature adds no fee.
+    expect(autofilled[0].signersCount).toBeUndefined()
     const signature = tx.SponsorSignature as {
       SigningPubKey: string
       TxnSignature: string
@@ -58,7 +58,7 @@ describe('the sponsor option', () => {
     // Opting in creates an MPToken: fee and reserve by default.
     expect(tx.SponsorFlags).toBe(3)
     expect(tx.SponsorSignature).toBeUndefined()
-    expect(autofilled[0].sponsorSignersCount).toBeUndefined()
+    expect(autofilled[0].signersCount).toBeUndefined()
   })
 
   it('co-signs when the budget requires the signature for what the write draws', async () => {

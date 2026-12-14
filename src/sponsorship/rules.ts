@@ -49,33 +49,65 @@ export const RESERVE_SPONSORABLE: ReadonlySet<TransactorType> = new Set([
   'TrustSet',
 ])
 
+/** `MPTokenAuthorize` flag: the holder gives up its `MPToken`. */
+const TF_MPT_UNAUTHORIZE = 0x1
+
 /**
- * The transactors that create a ledger entry the submitting account owns, and
- * so are reserve-sponsored unless the caller says otherwise. The rest of
- * {@link RESERVE_SPONSORABLE} accept the flag but create nothing for the
- * caller, and setting it there would still draw on (or need the signature
- * for) the sponsor's reserve allowance.
+ * Transactors that always create an entry the submitting account owns, or
+ * move one to it (`CredentialAccept`).
  */
-const CREATES_OWNED_ENTRY: ReadonlySet<TransactorType> = new Set([
+const ALWAYS_CREATES: ReadonlySet<TransactorType> = new Set([
   'CheckCreate',
   'CredentialAccept',
   'CredentialCreate',
-  'DelegateSet',
-  'DepositPreauth',
   'EscrowCreate',
-  'MPTokenAuthorize',
   'MPTokenIssuanceCreate',
   'PaymentChannelCreate',
-  'SignerListSet',
-  'TrustSet',
 ])
 
 /**
- * Whether the reserve flag is on when the caller does not say.
+ * Whether a write creates an entry the submitting account owns, and so is
+ * reserve-sponsored unless the caller says otherwise. A write that creates
+ * nothing (giving up an `MPToken`, an issuer authorizing a holder, deleting a
+ * signer list) would still draw on, or need the signature for, the sponsor's
+ * reserve allowance if it carried the flag.
  *
- * @param transactor - The transaction type.
- * @returns `true` when the transactor creates an entry the caller owns.
+ * @param tx - The write.
+ * @returns `true` or `false`, or `undefined` when it depends on the ledger: a
+ * `TrustSet` with a limit creates an entry only when the caller's side of the
+ * line does not hold a reserve yet.
  */
-export function reserveByDefault(transactor: TransactorType): boolean {
-  return CREATES_OWNED_ENTRY.has(transactor)
+export function createsOwnedEntry(tx: Transaction): boolean | undefined {
+  if (ALWAYS_CREATES.has(tx.TransactionType)) {
+    return true
+  }
+  if (tx.TransactionType === 'MPTokenAuthorize') {
+    return tx.Holder === undefined && !hasFlag(tx.Flags, TF_MPT_UNAUTHORIZE)
+  }
+  if (tx.TransactionType === 'DepositPreauth') {
+    return tx.Authorize !== undefined || tx.AuthorizeCredentials !== undefined
+  }
+  if (tx.TransactionType === 'SignerListSet') {
+    return tx.SignerQuorum > 0
+  }
+  if (tx.TransactionType === 'DelegateSet') {
+    return tx.Permissions.length > 0
+  }
+  if (tx.TransactionType === 'TrustSet') {
+    return Number(tx.LimitAmount.value) === 0 ? false : undefined
+  }
+  return false
+}
+
+/**
+ * Whether a numeric flag is set. Flags given as an object are not set by the
+ * SDK's verticals, so they read as unset.
+ *
+ * @param flags - The transaction's `Flags`.
+ * @param flag - The flag bit.
+ * @returns `true` when set.
+ */
+function hasFlag(flags: unknown, flag: number): boolean {
+  // eslint-disable-next-line no-bitwise -- Flags are a bitmask.
+  return typeof flags === 'number' && (flags & flag) !== 0
 }

@@ -82,26 +82,17 @@ export class XrplLedger implements LedgerPort {
    *
    * @param tx - The transaction to complete.
    * @param signersCount - Extra signatures the fee must cover (Batch co-signers).
-   * @param sponsorSignersCount - Signatures a co-signing sponsor adds.
    * @returns The autofilled transaction.
    */
   public async autofill(
     tx: Transaction,
     signersCount?: number,
-    sponsorSignersCount?: number,
   ): Promise<Transaction> {
     await this.connect()
-    // A sponsor's signature costs what an extra signer does. The client prices
-    // the two the same way, but warns on the console for the sponsor's, so
-    // they are passed together as signers.
-    const extra = (signersCount ?? 0) + (sponsorSignersCount ?? 0)
     // The SDK only ever autofills submittable transactions (verticals never
     // build pseudo-transactions); narrow for the client's stricter parameter.
-    return this.client.autofill(
-      // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- narrow to SubmittableTransaction
-      tx as SubmittableTransaction,
-      extra > 0 ? extra : signersCount,
-    )
+    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- narrow to SubmittableTransaction
+    return this.client.autofill(tx as SubmittableTransaction, signersCount)
   }
 
   /**

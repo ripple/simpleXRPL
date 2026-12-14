@@ -14,8 +14,8 @@ const XRP_DECIMALS = 6
 /** The fields every `SponsorshipSet` from the sponsor has. */
 const BASE_FIELDS = 3
 
-/** The largest `RemainingOwnerCount` (a UInt32). */
-const MAX_OWNER_COUNT = 0xffffffff
+/** The largest change to a reserve allowance (`RemainingOwnerCountDelta`, an Int32). */
+const MAX_OWNER_COUNT_DELTA = 0x7fffffff
 
 /**
  * Convert a signed XRP amount to whole drops.
@@ -67,10 +67,11 @@ export function countDelta(count: number, field: string): number {
   if (
     !Number.isInteger(count) ||
     count === 0 ||
-    Math.abs(count) > MAX_OWNER_COUNT
+    Math.abs(count) > MAX_OWNER_COUNT_DELTA
   ) {
     throw new IntentValidationError(
-      `\`${field}\` must be a non-zero whole number; got ${count}.`,
+      `\`${field}\` must be a non-zero whole number of at most ` +
+        `${MAX_OWNER_COUNT_DELTA}; got ${count}.`,
     )
   }
   return count

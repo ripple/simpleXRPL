@@ -20,13 +20,11 @@ export interface LedgerPort {
    * Fill network-derived fields (sequence, fee, last ledger sequence).
    * `signersCount` is the number of extra signatures the fee must cover — the
    * co-signers of a multi-account Batch — which cannot be inferred from the
-   * unsigned transaction. `sponsorSignersCount` is the number of signatures
-   * a co-signing sponsor adds, which the fee must cover too.
+   * unsigned transaction.
    */
   readonly autofill: (
     tx: Transaction,
     signersCount?: number,
-    sponsorSignersCount?: number,
   ) => Promise<Transaction>
 
   /** Submit a signed transaction blob. */

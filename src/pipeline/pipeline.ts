@@ -173,9 +173,9 @@ async function prepareSubmission(
 /**
  * Add the sponsor fields of a sponsored write, validate it, choose its path,
  * and fill its network fields where the SDK signs it (Local and raw paths; a
- * native custody path lets the custodian own them). A co-signing sponsor's
- * signature is priced in, and a budget's fee limits are checked against the
- * fee.
+ * native custody path lets the custodian own them). A budget's fee limits
+ * are checked against the fee, whether or not the sponsor also co-signs; a
+ * sponsor's single signature adds nothing to the fee.
  *
  * @param host - The client subset the pipeline runs against.
  * @param request - The transaction, account, and sponsor option.
@@ -207,11 +207,8 @@ async function resolveTransaction(
   if (isNativePath(path)) {
     return { resolved: transaction, sponsored }
   }
-  const resolved = await host.ledger.autofill(
-    transaction,
-    undefined,
-    cosigns ? 1 : undefined,
-  )
+  // A sponsor's single signature adds nothing to the fee.
+  const resolved = await host.ledger.autofill(transaction)
   assertFitsBudget(resolved, sponsored?.budget)
   return { resolved, sponsored }
 }
@@ -276,7 +273,7 @@ function assertCosignCarried(path: SubmissionPath, transactor: string): void {
  * Check a fee-sponsored transaction's fee against the budget paying it.
  *
  * @param transaction - The autofilled transaction.
- * @param budget - The budget, when one pays without a co-signature.
+ * @param budget - The budget, when there is one, co-signed or not.
  * @throws {@link IntentValidationError} if the fee breaks the budget's limits.
  */
 function assertFitsBudget(

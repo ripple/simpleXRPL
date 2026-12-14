@@ -35,6 +35,12 @@ export interface TokenWriteOptions extends SponsorableOptions {
   readonly dryRun?: boolean
 }
 
+/**
+ * Per-call options for the confidential token operations. They take no
+ * `sponsor`: a sponsored confidential operation is not supported yet.
+ */
+export type TokenConfidentialWriteOptions = Omit<TokenWriteOptions, 'sponsor'>
+
 /** Per-call options for {@link Token.transfer}. */
 export interface TokenTransferOptions extends TokenWriteOptions {
   /**
