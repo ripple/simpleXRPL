@@ -56,6 +56,7 @@ export type {
   TokenRetrieveResult,
   TokenTransferOptions,
   TokenTransferParams,
+  TokenConfidentialWriteOptions,
   TokenWriteOptions,
 } from './token.types.js'
 export type {
@@ -113,6 +114,9 @@ export type {
   AccountData,
   AccountFundParams,
   AccountListOffersParams,
+  AccountListSponsoredParams,
+  AccountListSponsoredResult,
+  AccountReserve,
   AccountRetrieveParams,
   AccountRetrieveResult,
   AccountSetParams,
@@ -122,4 +126,27 @@ export type {
   CreateConfidentialKeyParams,
   DepositPreauthParams,
   SetRegularKeyParams,
+  SponsoredEntry,
 } from './account.types.js'
+export { Sponsorship } from './sponsorship.js'
+export type {
+  SponsorOption,
+  SponsorableOptions,
+  SponsorshipCreateParams,
+  SponsorshipData,
+  SponsorshipDeleteParams,
+  SponsorshipEndIntent,
+  SponsorshipEndParams,
+  SponsorshipIntent,
+  SponsorshipListParams,
+  SponsorshipListResult,
+  SponsorshipResult,
+  SponsorshipRetrieveParams,
+  SponsorshipRetrieveResult,
+  SponsorshipRole,
+  SponsorshipTransferIntent,
+  SponsorshipTransferOptions,
+  SponsorshipTransferParams,
+  SponsorshipUpdateParams,
+  SponsorshipWriteOptions,
+} from '../sponsorship/types.js'

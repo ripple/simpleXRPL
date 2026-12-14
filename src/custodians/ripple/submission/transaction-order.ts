@@ -7,6 +7,7 @@ import { usesConfidentialFields } from '../mapping/confidential.js'
 import { buildTransactionOrderPayload } from '../mapping/envelope.js'
 import type { TransactionOrderPayload } from '../mapping/envelope.js'
 import { buildProposeEnvelope } from '../mapping/propose-envelope.js'
+import { assertNativeOrderSupported } from '../mapping/sponsorship.js'
 
 import { maybeDryRun } from './dry-run.js'
 
@@ -114,7 +115,7 @@ export async function postNativeTransaction(
   options: PostNativeTransactionOptions,
 ): Promise<string> {
   const { state, tx, ctx, accountId } = options
-  state.versionGuard.assertNativeTransaction(tx.TransactionType)
+  assertNativeOrderSupported(state.versionGuard, tx)
   if (usesConfidentialFields(tx)) {
     // The operation is an old one, but these fields of it are as new as the
     // confidential operations: a version without those would drop them.

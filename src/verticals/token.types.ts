@@ -7,11 +7,12 @@ import type {
   Party,
   ReadAccount,
 } from '../domain/index.js'
+import type { SponsorableOptions } from '../sponsorship/types.js'
 
 import type { ConfidentialBalanceCiphertexts } from './token.confidential.types.js'
 
 /** Per-call options shared by the token operations. */
-export interface TokenWriteOptions {
+export interface TokenWriteOptions extends SponsorableOptions {
   /** Source account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 
@@ -33,6 +34,12 @@ export interface TokenWriteOptions {
    */
   readonly dryRun?: boolean
 }
+
+/**
+ * Per-call options for the confidential token operations. They take no
+ * `sponsor`: a sponsored confidential operation is not supported yet.
+ */
+export type TokenConfidentialWriteOptions = Omit<TokenWriteOptions, 'sponsor'>
 
 /** Per-call options for {@link Token.transfer}. */
 export interface TokenTransferOptions extends TokenWriteOptions {

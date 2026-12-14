@@ -4,6 +4,7 @@ import type {
   Party,
   ReadAccount,
 } from '../domain/index.js'
+import type { SponsorableOptions } from '../sponsorship/types.js'
 
 /**
  * Identifies which IOU an operation targets. Every IOU write except
@@ -24,7 +25,7 @@ export interface IOURef {
  * resolved account is the IOU's issuer — it signs, and its address is the
  * currency issuer.
  */
-export interface IOUWriteOptions {
+export interface IOUWriteOptions extends SponsorableOptions {
   /** Issuer account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 
+import { encodeForSigningSponsor } from 'ripple-binary-codec'
 import { encode, encodeForSigning, encodeForSigningBatch, hashes } from 'xrpl'
-import type { Batch, BatchSigner, Transaction } from 'xrpl'
+import type { Batch, BatchSigner, SponsorSignature, Transaction } from 'xrpl'
 
 import type { SignedEnvelope } from '../../domain/index.js'
 
@@ -213,4 +214,28 @@ export async function signBatchExternally(
       TxnSignature: txnSignature,
     },
   }
+}
+
+/**
+ * Co-sign a sponsored transaction as its sponsor with an external signer. The
+ * sponsor signs the transaction the sponsee signed, under the sponsor
+ * signing prefix; the payload is encoded by the codec and only the signing is
+ * external.
+ *
+ * @param tx - The sponsee-signed transaction.
+ * @param publicKeyHex - The sponsor's public key (compressed, hex).
+ * @param port - The external signer.
+ * @returns The `SponsorSignature` to attach.
+ */
+export async function signAsSponsorExternally(
+  tx: Transaction,
+  publicKeyHex: string,
+  port: ExternalSignerPort,
+): Promise<SponsorSignature> {
+  const signingDataHex = encodeForSigningSponsor(tx)
+  const txnSignature =
+    port.algorithm === 'ed25519'
+      ? await ed25519Signature(signingDataHex, port)
+      : await secp256k1Signature(signingDataHex, port)
+  return { SigningPubKey: publicKeyHex, TxnSignature: txnSignature }
 }

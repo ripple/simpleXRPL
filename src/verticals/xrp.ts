@@ -13,6 +13,7 @@ import {
   resolveParty,
   settleDestinationTag,
 } from '../pipeline/party.js'
+import type { SponsorableOptions } from '../sponsorship/types.js'
 
 import {
   buildOfferCreate,
@@ -41,7 +42,7 @@ export interface XrpTransferParams {
 }
 
 /** Per-call options for {@link XRP.transfer}. */
-export interface XrpTransferOptions {
+export interface XrpTransferOptions extends SponsorableOptions {
   /** Source account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 
@@ -86,7 +87,7 @@ export interface XrpTransferIntent {
  * Source account and fee overrides shared by the XRP offer operations. The
  * resolved account signs the `OfferCreate`/`OfferCancel`.
  */
-export interface XrpWriteOptions {
+export interface XrpWriteOptions extends SponsorableOptions {
   /** Source account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 
@@ -208,6 +209,7 @@ export class XRP {
       transaction,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
       autoReleaseQuarantine: options?.autoReleaseQuarantine,
@@ -271,6 +273,7 @@ export class XRP {
       transaction,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -309,6 +312,7 @@ export class XRP {
       transaction,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })

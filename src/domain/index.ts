@@ -24,6 +24,7 @@ export type {
   ReadAccount,
   ResolvedParty,
   SignedEnvelope,
+  SponsorSignRequest,
   SubmissionContext,
   SubmissionHandle,
   SubmissionResult,

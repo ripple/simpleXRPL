@@ -89,6 +89,7 @@ export class Domain {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -124,6 +125,7 @@ export class Domain {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })
@@ -151,6 +153,7 @@ export class Domain {
       transaction: tx,
       account,
       fee: options?.fee,
+      sponsor: options?.sponsor,
       dryRun: options?.dryRun,
       idempotencyKey: options?.idempotencyKey,
     })

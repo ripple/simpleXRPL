@@ -4,9 +4,10 @@ import type {
   Party,
   ReadAccount,
 } from '../domain/index.js'
+import type { SponsorableOptions } from '../sponsorship/types.js'
 
 /** Per-call options shared by the credential operations. */
-export interface CredentialWriteOptions {
+export interface CredentialWriteOptions extends SponsorableOptions {
   /** Source account; defaults to the primary signer's primary account. */
   readonly from?: AccountSelector
 

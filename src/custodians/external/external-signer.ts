@@ -1,5 +1,5 @@
 import { deriveAddress } from 'xrpl'
-import type { BatchSigner, Transaction } from 'xrpl'
+import type { BatchSigner, SponsorSignature, Transaction } from 'xrpl'
 
 import type {
   Account,
@@ -9,16 +9,22 @@ import type {
   CustodianKind,
   SignedEnvelope,
   SignerCapabilities,
+  SponsorSignRequest,
   SubmissionContext,
   SubmissionHandle,
   SubmissionResult,
 } from '../../domain/index.js'
-import { XrpldSubmitError } from '../../errors.js'
+import { AccountNotFoundError, XrpldSubmitError } from '../../errors.js'
+import { withSponsorSignature } from '../../sponsorship/cosign.js'
 import { assertDryRunHonored, assertFeeHonored } from '../context-guards.js'
 import { engineResultOf } from '../on-ledger-result.js'
 
 import type { ExternalSignerPort } from './external-signer-port.js'
-import { signBatchExternally, signTransactionExternally } from './signing.js'
+import {
+  signAsSponsorExternally,
+  signBatchExternally,
+  signTransactionExternally,
+} from './signing.js'
 
 /** Options for {@link ExternalSigner.create}. */
 export interface ExternalSignerOptions {
@@ -128,7 +134,10 @@ export class ExternalSigner implements Custodian {
       'ExternalSigner',
       'Drop fee and let autofill price the transaction, or route it through a RippleCustody account.',
     )
-    return signTransactionExternally(tx, this.publicKeyHex, this.signer)
+    return withSponsorSignature(
+      await signTransactionExternally(tx, this.publicKeyHex, this.signer),
+      ctx,
+    )
   }
 
   /**
@@ -196,5 +205,25 @@ export class ExternalSigner implements Custodian {
       publicKeyHex: this.publicKeyHex,
       port: this.signer,
     })
+  }
+
+  /**
+   * Co-sign a sponsored transaction as its sponsor, for this signer's account.
+   *
+   * @param request - The sponsee-signed transaction and the sponsor's account.
+   * @returns The `SponsorSignature` to attach.
+   * @throws {@link AccountNotFoundError} if the account is not this signer's.
+   */
+  public async signAsSponsor(
+    request: SponsorSignRequest,
+  ): Promise<SponsorSignature> {
+    if (request.account.address !== this.address) {
+      throw new AccountNotFoundError(request.account.address)
+    }
+    return signAsSponsorExternally(
+      request.transaction,
+      this.publicKeyHex,
+      this.signer,
+    )
   }
 }

@@ -144,6 +144,11 @@ const OPERATIONS = [
   ['Account.set', ['AccountSet']],
   ['Account.setRegularKey', ['SetRegularKey']],
   ['Account.depositPreauth', ['DepositPreauth']],
+  ['Sponsorship.create', ['SponsorshipSet']],
+  ['Sponsorship.update', ['SponsorshipSet']],
+  ['Sponsorship.delete', ['SponsorshipSet']],
+  ['Sponsorship.transfer', ['SponsorshipTransfer']],
+  ['Sponsorship.end', ['SponsorshipTransfer']],
 ]
 
 // Operations that need the account's confidential key. Their routing does
@@ -179,6 +184,7 @@ const NON_OPERATIONS = new Set([
   'list',
   'listOffers',
   'listBatches',
+  'listSponsored',
   'retrieveConfidentialBalance',
   'createConfidentialKey',
   'bindConfidentialKey',

@@ -1,5 +1,5 @@
-import { Wallet, signMultiBatch } from 'xrpl'
-import type { BatchSigner, Transaction } from 'xrpl'
+import { Wallet, signAsSponsor, signMultiBatch } from 'xrpl'
+import type { BatchSigner, SponsorSignature, Transaction } from 'xrpl'
 
 import type {
   Account,
@@ -9,6 +9,7 @@ import type {
   CustodianKind,
   SignedEnvelope,
   SignerCapabilities,
+  SponsorSignRequest,
   SubmissionContext,
   SubmissionHandle,
   SubmissionResult,
@@ -18,6 +19,7 @@ import {
   XrpldSubmitError,
   SimpleXRPLError,
 } from '../../errors.js'
+import { withSponsorSignature } from '../../sponsorship/cosign.js'
 import { assertDryRunHonored, assertFeeHonored } from '../context-guards.js'
 import { engineResultOf } from '../on-ledger-result.js'
 
@@ -216,7 +218,10 @@ export class LocalSigner implements Custodian {
       'Drop fee and let autofill price the transaction, or route it through a RippleCustody account.',
     )
     const signed = this.walletFor(ctx.account.address).sign(tx)
-    return { txBlob: signed.tx_blob, hash: signed.hash }
+    return withSponsorSignature(
+      { txBlob: signed.tx_blob, hash: signed.hash },
+      ctx,
+    )
   }
 
   /**
@@ -293,6 +298,29 @@ export class LocalSigner implements Custodian {
       )
     }
     return signature
+  }
+
+  /**
+   * Co-sign a sponsored transaction as its sponsor, for one of this signer's
+   * accounts.
+   *
+   * @param request - The sponsee-signed transaction and the sponsor's account.
+   * @returns The `SponsorSignature` to attach.
+   * @throws {@link AccountNotFoundError} if this signer does not hold the account.
+   */
+  public async signAsSponsor(
+    request: SponsorSignRequest,
+  ): Promise<SponsorSignature> {
+    const { tx } = signAsSponsor(
+      this.walletFor(request.account.address),
+      structuredClone(request.transaction),
+    )
+    if (tx.SponsorSignature === undefined) {
+      throw new SimpleXRPLError(
+        `Sponsor signing for ${request.account.address} produced no signature`,
+      )
+    }
+    return tx.SponsorSignature
   }
 
   private walletFor(address: string): Wallet {
