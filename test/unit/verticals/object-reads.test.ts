@@ -125,6 +125,16 @@ describe('Credential reads', () => {
     expect(result.data?.credType).toBe('KYC')
     expect(result.data?.accepted).toBe(true)
     expect(result.data?.uri).toBe('https://acme.example/kyc')
+    expect(result.data?.sponsor).toBeNull()
+  })
+
+  it('reports who holds a sponsored credential’s reserve', async () => {
+    const sponsor = Wallet.generate().classicAddress
+    const client = await clientWith(
+      fakeLedger({ accountObjects: () => [{ ...node, Sponsor: sponsor }] }),
+    )
+    const { data } = await client.credential.list({ account: HOLDER })
+    expect(data[0].sponsor).toBe(sponsor)
   })
 
   it('list filters by role', async () => {
@@ -172,6 +182,8 @@ describe('Token reads', () => {
     expect(data?.flags.canClawback).toBe(true)
     expect(data?.flags.canEscrow).toBe(false)
     expect(data?.metadata?.ticker).toBe('TBILL')
+    // The issuer carries the issuance's own reserve.
+    expect(data?.sponsor).toBeNull()
   })
 
   it('retrieve returns undefined data when the issuance is absent', async () => {

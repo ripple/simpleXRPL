@@ -9,6 +9,7 @@ import type {
 } from '../../../src/index.js'
 
 const ISSUER = Wallet.generate().classicAddress
+const SPONSOR = Wallet.generate().classicAddress
 const MPT_ID = '00002403C84A0A28E0190E208E982C352BBD5006600555CF'
 const usd = (value: string): Record<string, string> => ({
   currency: 'USD',
@@ -154,6 +155,7 @@ describe('Token.list', () => {
               AssetScale: 2,
               OutstandingAmount: '1000',
               mpt_issuance_id: MPT_ID,
+              Sponsor: SPONSOR,
             },
           ]
         },
@@ -163,6 +165,7 @@ describe('Token.list', () => {
     expect(tokens).toEqual([MPT_ID])
     expect(data[0].issuance?.issuer).toBe(ISSUER)
     expect(data[0].issuance?.flags.canTransfer).toBe(true)
+    expect(data[0].issuance?.sponsor).toBe(SPONSOR)
   })
 
   it('holder role returns balance records', async () => {
@@ -170,7 +173,7 @@ describe('Token.list', () => {
       fakeLedger({
         accountObjects(type) {
           return type === 'mptoken'
-            ? [{ MPTokenIssuanceID: MPT_ID, MPTAmount: '42' }]
+            ? [{ MPTokenIssuanceID: MPT_ID, MPTAmount: '42', Sponsor: SPONSOR }]
             : []
         },
       }),
@@ -180,6 +183,7 @@ describe('Token.list', () => {
     expect(data[0]).toEqual({
       tokenID: MPT_ID,
       balance: '42',
+      sponsor: SPONSOR,
       hasConfidentialBalance: false,
     })
   })
