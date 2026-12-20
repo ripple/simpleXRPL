@@ -1,8 +1,16 @@
-import { RippleCustody, SimpleXRPL, mpt } from '../../src/index.js'
+import { Client, xrpToDrops } from 'xrpl'
+
+import {
+  RippleCustody,
+  SignerCapabilityError,
+  SimpleXRPL,
+  mpt,
+} from '../../src/index.js'
 import type {
   Amount,
   BatchOutcome,
   SimpleXRPLClient,
+  SponsorshipData,
   SubmissionResult,
 } from '../../src/index.js'
 
@@ -63,6 +71,10 @@ const CONFIDENTIAL_TEST_TIMEOUT_MS = 900_000
 // What a holder outside Custody is funded with: this ledger's 10 XRP account
 // reserve, 2 XRP for the token it holds, and its fees.
 const OUTSIDE_HOLDER_FUNDING_XRP = '13'
+
+// Custody's view of the ledger can lag what it reports by several seconds.
+const BUDGET_POLLS = 20
+const BUDGET_POLL_MS = 3_000
 
 const HASH = /^[0-9A-F]{64}$/u
 const CONFIDENTIAL_KEY = /^0[23][0-9A-F]{64}$/u
@@ -461,5 +473,149 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
       expect(clawed.intent.amount).toBe('250')
     },
     CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+})
+
+describeDevbox('Ripple Custody sponsored fees (contract)', () => {
+  let client: SimpleXRPLClient
+  let ledger: Client
+
+  // The recipient sponsors the primary through a budget: Custody does not
+  // co-sign as a sponsor, so a budget is the only way it sponsors.
+  const SPONSOR = RECIPIENT
+  const SPONSEE = PRIMARY
+
+  /**
+   * The sponsor's budget for the sponsee, as the ledger shows it.
+   *
+   * @returns The budget, or `undefined` when there is none.
+   */
+  async function budget(): Promise<SponsorshipData | undefined> {
+    const read = await client.sponsorship.retrieve({
+      sponsee: SPONSEE,
+      sponsor: SPONSOR,
+    })
+    return read.data
+  }
+
+  /**
+   * Wait for the budget to reach a state: Custody's view of the ledger can lag
+   * the transaction it just reported as executed by several seconds.
+   *
+   * @param done - Whether the budget is in the expected state.
+   * @returns The budget once it is.
+   */
+  async function budgetWhen(
+    done: (data: SponsorshipData | undefined) => boolean,
+  ): Promise<SponsorshipData | undefined> {
+    for (let attempt = 0; attempt < BUDGET_POLLS; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- polling one entry
+      const data = await budget()
+      if (done(data)) {
+        return data
+      }
+      // eslint-disable-next-line no-await-in-loop -- polling one entry
+      await new Promise((resolve) => {
+        setTimeout(resolve, BUDGET_POLL_MS)
+      })
+    }
+    throw new Error('The sponsorship budget never reached the expected state')
+  }
+
+  beforeAll(async () => {
+    const custody = await RippleCustody.fromEnv({
+      primary: SPONSOR,
+      env: devboxEnv(),
+    })
+    client = await SimpleXRPL.init({ xrpldUrl: XRPLD_URL, signers: [custody] })
+    ledger = new Client(XRPLD_URL)
+    await ledger.connect()
+    // Start without a budget, whatever an earlier run left behind.
+    if ((await budget()) !== undefined) {
+      await client.sponsorship.delete({ sponsee: SPONSEE })
+      await budgetWhen((data) => data === undefined)
+    }
+  }, LIVE_TIMEOUT_MS)
+
+  afterAll(async () => {
+    await ledger.disconnect()
+    await client.disconnect()
+  })
+
+  it(
+    'refuses a sponsored write with no budget before proposing anything',
+    async () => {
+      await expect(
+        client.account.set(
+          { defaultRipple: true },
+          { from: SPONSEE, sponsor: { account: SPONSOR } },
+        ),
+      ).rejects.toBeInstanceOf(SignerCapabilityError)
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'funds a budget the sponsee’s fee is drawn from',
+    async () => {
+      await client.sponsorship.create({
+        sponsee: SPONSEE,
+        feeBudget: '1',
+        // Custody sets its own fee, well above the network minimum.
+        maxFeeDrops: '1000',
+        reserveCount: 1,
+      })
+      const funded = await budgetWhen((data) => data !== undefined)
+      expect(funded).toMatchObject({
+        sponsor: SPONSOR,
+        sponsee: SPONSEE,
+        feeBudget: '1',
+        maxFeeDrops: '1000',
+        reserveCount: 1,
+        requireSignForFee: false,
+        requireSignForReserve: false,
+      })
+
+      const result = await client.account.set(
+        { defaultRipple: true },
+        { from: SPONSEE, sponsor: { account: SPONSOR } },
+      )
+      const { result: onLedger } = await ledger.request({
+        command: 'tx',
+        transaction: result.txHash as string,
+      })
+      expect(onLedger.tx_json).toMatchObject({
+        Account: SPONSEE,
+        Sponsor: SPONSOR,
+        // AccountSet creates nothing: only the fee is sponsored.
+        SponsorFlags: 1,
+      })
+      expect(onLedger.tx_json.SponsorSignature).toBeUndefined()
+      const fee = BigInt(onLedger.tx_json.Fee as string)
+      const drawn = await budgetWhen((data) => data?.feeBudget !== '1')
+      expect(BigInt(xrpToDrops(drawn?.feeBudget as string))).toBe(
+        1_000_000n - fee,
+      )
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'tops the budget up, then the sponsee deletes it',
+    async () => {
+      const before = (await budget())?.feeBudget as string
+      await client.sponsorship.update({
+        sponsee: SPONSEE,
+        feeBudgetDelta: '0.5',
+      })
+      const toppedUp = await budgetWhen((data) => data?.feeBudget !== before)
+      expect(BigInt(xrpToDrops(toppedUp?.feeBudget as string))).toBe(
+        BigInt(xrpToDrops(before)) + 500_000n,
+      )
+
+      await client.sponsorship.delete({ sponsor: SPONSOR }, { from: SPONSEE })
+      expect(await budgetWhen((data) => data === undefined)).toBeUndefined()
+    },
+    LIVE_TIMEOUT_MS,
   )
 })
