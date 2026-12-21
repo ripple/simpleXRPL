@@ -228,6 +228,7 @@ describe('Token reads of confidential state', () => {
     expect(plain.data[0]).toEqual({
       tokenID: world.mptIssuanceId,
       balance: '100000',
+      sponsor: null,
       hasConfidentialBalance: false,
     })
   })

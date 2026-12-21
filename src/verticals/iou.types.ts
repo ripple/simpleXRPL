@@ -268,6 +268,15 @@ export interface IOUTrustLine {
   readonly frozen: boolean
   /** Whether the line is authorized (issuer authorized the holder). */
   readonly authorized: boolean
+  /**
+   * The account holding the reserve for the queried account's side of the
+   * line, or `null` when that side carries its own.
+   */
+  readonly sponsor: string | null
+  /** The sponsor of the line's low side, as the ledger stores it. */
+  readonly lowSponsor: string | null
+  /** The sponsor of the line's high side, as the ledger stores it. */
+  readonly highSponsor: string | null
 }
 
 /** Parameters for {@link IOU.retrieve}. */

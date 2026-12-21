@@ -116,6 +116,8 @@ export type {
   AccountListOffersParams,
   AccountListSponsoredParams,
   AccountListSponsoredResult,
+  AccountListSponsoringParams,
+  AccountListSponsoringResult,
   AccountReserve,
   AccountRetrieveParams,
   AccountRetrieveResult,
@@ -127,6 +129,7 @@ export type {
   DepositPreauthParams,
   SetRegularKeyParams,
   SponsoredEntry,
+  SponsoringEntry,
 } from './account.types.js'
 export { Sponsorship } from './sponsorship.js'
 export type {

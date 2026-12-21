@@ -1,3 +1,5 @@
+import type { AccountObjectType } from 'xrpl'
+
 import type {
   AccountSelector,
   FeeIntent,
@@ -273,6 +275,49 @@ export interface SponsoredEntry {
 export interface AccountListSponsoredResult {
   /** The sponsored entries. */
   readonly data: SponsoredEntry[]
+}
+
+/** Parameters for {@link AccountVertical.listSponsoring}. */
+export interface AccountListSponsoringParams {
+  /**
+   * The sponsor whose sponsored entries to list.
+   *
+   * @defaultValue The primary signer's account.
+   */
+  readonly account?: ReadAccount
+  /**
+   * Only entries of this type, named as `account_objects` names them
+   * (`'mptoken'`, `'state'`, `'credential'`...).
+   */
+  readonly type?: AccountObjectType
+  /**
+   * Only the entries that stop a sponsored owner from deleting its account.
+   *
+   * @defaultValue `false`
+   */
+  readonly deletionBlockersOnly?: boolean
+}
+
+/** One ledger entry, or account, whose reserve an account holds. */
+export interface SponsoringEntry {
+  /** The entry's type (`AccountRoot`, `RippleState`, `MPToken`...). */
+  readonly type: string
+  /** The entry's ledger index. */
+  readonly index: string
+  /**
+   * The account that owns the entry, or the sponsored account itself for an
+   * `AccountRoot`. `null` when the entry does not name its owner (a
+   * `SignerList`).
+   */
+  readonly owner: string | null
+  /** The entry as the ledger returns it. */
+  readonly entry: Readonly<Record<string, unknown>>
+}
+
+/** Result of {@link AccountVertical.listSponsoring}. */
+export interface AccountListSponsoringResult {
+  /** The entries and accounts the account sponsors. */
+  readonly data: SponsoringEntry[]
 }
 
 /** Result of {@link AccountVertical.retrieve}. */

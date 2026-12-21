@@ -342,7 +342,12 @@ To move an existing object or account onto a sponsor, the new sponsor and the
 owner call `sponsorship.transfer`. `sponsorship.end` ends a sponsorship, from
 either side, and checks first that the owner can carry the reserve itself.
 `account.retrieve` reports an account's sponsor and how its reserve splits, and
-`account.listSponsored` lists the objects someone else sponsors for it.
+`account.listSponsored` lists the objects someone else sponsors for it. The
+IOU, token, and credential reads give each object's `sponsor` (`null` when
+its owner carries the reserve); a trust line also gives `lowSponsor` and
+`highSponsor` for its two sides. `account.listSponsoring` lists the
+other way round, what an account sponsors; only a Clio server with
+sponsorship support answers it.
 
 Each signer handles sponsored writes differently:
 

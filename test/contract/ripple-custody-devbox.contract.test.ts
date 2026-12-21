@@ -575,6 +575,15 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         requireSignForFee: false,
         requireSignForReserve: false,
       })
+      // The entry sits in both accounts' owner directories.
+      const asSponsor = await client.sponsorship.list({ account: SPONSOR })
+      expect(asSponsor.sponsorships).toContain(funded?.sponsorshipID)
+      const asSponsee = await client.sponsorship.list({
+        account: SPONSEE,
+        role: 'sponsee',
+      })
+      expect(asSponsee.sponsorships).toContain(funded?.sponsorshipID)
+      expect(asSponsee.data).toContainEqual(funded)
 
       const result = await client.account.set(
         { defaultRipple: true },
@@ -596,6 +605,66 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
       expect(BigInt(xrpToDrops(drawn?.feeBudget as string))).toBe(
         1_000_000n - fee,
       )
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'holds the reserve of a token the sponsee issues, and the reads show it',
+    async () => {
+      const issued = await client.token.issue(
+        {
+          metadata: {
+            ticker: 'SPNS',
+            name: 'Contract Sponsored Token',
+            icon: 'https://acme.example/spns.png',
+            asset_class: 'other',
+            issuer_name: 'Acme Capital',
+          },
+          assetScale: 0,
+        },
+        { from: SPONSEE, sponsor: { account: SPONSOR } },
+      )
+      const { mptIssuanceId } = issued.intent
+      try {
+        const { result: onLedger } = await ledger.request({
+          command: 'tx',
+          transaction: issued.txHash as string,
+        })
+        // The issuance is an entry the sponsee owns: fee and reserve.
+        expect(onLedger.tx_json.SponsorFlags).toBe(3)
+
+        const token = await client.token.retrieve({ mptIssuanceId })
+        expect(token.data?.sponsor).toBe(SPONSOR)
+        const issuances = await client.token.list({
+          account: SPONSEE,
+          role: 'issuer',
+        })
+        const listed = issuances.data.find(
+          (entry) => entry.tokenID === mptIssuanceId,
+        )
+        expect(listed?.issuance?.sponsor).toBe(SPONSOR)
+
+        const sponsored = await client.account.listSponsored({
+          account: SPONSEE,
+        })
+        expect(sponsored.data).toContainEqual(
+          expect.objectContaining({
+            type: 'MPTokenIssuance',
+            sponsor: SPONSOR,
+          }),
+        )
+        const sponsee = await client.account.retrieve({ account: SPONSEE })
+        expect(sponsee.data.sponsoredOwnerCount).toBeGreaterThanOrEqual(1)
+        const sponsor = await client.account.retrieve({ account: SPONSOR })
+        expect(sponsor.data.sponsoringOwnerCount).toBeGreaterThanOrEqual(1)
+
+        // The budget's one reserve allowance is spent.
+        const spent = await budgetWhen((data) => data?.reserveCount === 0)
+        expect(spent?.reserveCount).toBe(0)
+      } finally {
+        await client.token.destroy({ mptIssuanceId }, { from: SPONSEE })
+      }
     },
     LIVE_TIMEOUT_MS,
   )

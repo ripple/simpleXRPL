@@ -21,6 +21,7 @@ interface CredentialNode {
   readonly Flags?: number
   readonly URI?: string
   readonly Expiration?: number
+  readonly Sponsor?: string
 }
 
 /**
@@ -39,6 +40,7 @@ function shapeCredential(node: CredentialNode): CredentialData {
     accepted,
     uri: node.URI === undefined ? undefined : fromHex(node.URI),
     expiration: node.Expiration,
+    sponsor: node.Sponsor ?? null,
   }
 }
 

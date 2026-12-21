@@ -284,6 +284,11 @@ export interface TokenData {
   readonly issuerEncryptionKey?: string
   /** The auditor's confidential public key (hex), if one is registered. */
   readonly auditorEncryptionKey?: string
+  /**
+   * The account holding the issuance's reserve, or `null` when the issuer
+   * carries its own.
+   */
+  readonly sponsor: string | null
 }
 
 /** Parameters for {@link Token.retrieve}. */
@@ -310,6 +315,12 @@ export interface TokenListEntry {
    * `Token.retrieveConfidentialBalance`.
    */
   readonly balance?: string
+  /**
+   * The account holding the reserve of the account's `MPToken`, or `null`
+   * when the account carries its own (present for `role: 'holder'`; an
+   * issuance's sponsor is on `issuance`).
+   */
+  readonly sponsor?: string | null
   /**
    * Whether the account has a confidential balance of this token set up
    * (present for `role: 'holder'`). The amount is not decrypted here.

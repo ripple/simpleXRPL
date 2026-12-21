@@ -90,6 +90,11 @@ export interface CredentialData extends CredentialRef {
   readonly uri?: string
   /** Expiration (seconds since the Ripple epoch), if set. */
   readonly expiration?: number
+  /**
+   * The account holding the credential's reserve, or `null` when its owner
+   * (the issuer until accepted, then the holder) carries it.
+   */
+  readonly sponsor: string | null
 }
 
 /** Parameters for {@link Credential.retrieve}. */

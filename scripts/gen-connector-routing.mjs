@@ -185,6 +185,7 @@ const NON_OPERATIONS = new Set([
   'listOffers',
   'listBatches',
   'listSponsored',
+  'listSponsoring',
   'retrieveConfidentialBalance',
   'createConfidentialKey',
   'bindConfidentialKey',

@@ -27,6 +27,7 @@ import { readAccountAddress } from '../reads/read-helpers.js'
 
 import { activateAccount } from './account.activate.js'
 import { listSponsoredEntries, retrieveAccount } from './account.reads.js'
+import { listSponsoringEntries } from './account.sponsoring.js'
 import type {
   AccountActivateOptions,
   AccountActivateParams,
@@ -35,6 +36,8 @@ import type {
   AccountListOffersParams,
   AccountListSponsoredParams,
   AccountListSponsoredResult,
+  AccountListSponsoringParams,
+  AccountListSponsoringResult,
   AccountRetrieveParams,
   AccountRetrieveResult,
   AccountSetParams,
@@ -204,6 +207,25 @@ export class AccountVertical {
     params?: AccountListSponsoredParams,
   ): Promise<AccountListSponsoredResult> {
     return listSponsoredEntries(this.host, params)
+  }
+
+  /**
+   * List the entries and accounts whose reserve an account holds as their
+   * sponsor. No signer required.
+   *
+   * Only a Clio server with sponsorship support answers this read: xrpld
+   * keeps no index from a sponsor to what it sponsors (its `account.retrieve`
+   * counts are all it records).
+   *
+   * @param params - The sponsor (default: the primary signer's account), and
+   * optional `type` and `deletionBlockersOnly` filters.
+   * @returns Each entry's type, index, and owner, with the entry itself.
+   * @throws {@link SimpleXRPLError} if the server does not serve it.
+   */
+  public async listSponsoring(
+    params?: AccountListSponsoringParams,
+  ): Promise<AccountListSponsoringResult> {
+    return listSponsoringEntries(this.host, params)
   }
 
   /**
