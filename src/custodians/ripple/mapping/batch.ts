@@ -10,6 +10,7 @@ import type { components } from '../../../generated/custody.js'
 
 import { usesConfidentialFields } from './confidential.js'
 import { buildCustomProperties } from './custom-properties.js'
+import { toSponsorshipParams } from './sponsorship.js'
 import { NATIVE_XRPL_TRANSACTORS, txToOperation } from './xrpl-operations.js'
 
 type BatchOperation = components['schemas']['Core_XrplOperation_Batch']
@@ -206,6 +207,8 @@ interface BatchEntryInput {
 function toBatchEntry(entry: BatchEntryInput): BatchEntry {
   const { submitter, inner, explicit } = entry
   const operation = toBatchInnerOperation(inner, entry.refs)
+  const sponsorship = innerSponsorship(inner)
+  const sponsored = sponsorship === undefined ? {} : { sponsorship }
   if (!explicit) {
     if (inner.Account !== submitter) {
       throw new IntentValidationError(
@@ -217,6 +220,7 @@ function toBatchEntry(entry: BatchEntryInput): BatchEntry {
       type: 'SubmitterOperation',
       operation,
       sequencing: { type: 'PlatformManaged' },
+      ...sponsored,
     }
   }
   const sequencing = {
@@ -224,13 +228,38 @@ function toBatchEntry(entry: BatchEntryInput): BatchEntry {
     value: requireSequence(inner.Sequence, inner.Account),
   }
   return inner.Account === submitter
-    ? { type: 'SubmitterOperation', operation, sequencing }
+    ? { type: 'SubmitterOperation', operation, sequencing, ...sponsored }
     : {
         type: 'ParticipantOperation',
         participant: { type: 'Address', address: inner.Account },
         operation,
         sequencing,
+        ...sponsored,
       }
+}
+
+/**
+ * The `sponsorship` parameter of a Batch entry, from its inner transaction's
+ * sponsor fields. Custody draws a sponsored entry's reserve from a budget the
+ * sponsor funded; it has no way to collect the sponsor's own signature on the
+ * Batch.
+ *
+ * @param inner - The inner transaction.
+ * @returns The parameter, or `undefined` when the entry is not sponsored.
+ * @throws {@link SignerCapabilityError} if the sponsor would have to sign.
+ */
+function innerSponsorship(
+  inner: InnerTransaction,
+): ReturnType<typeof toSponsorshipParams> {
+  if (inner.SponsorSignature !== undefined) {
+    throw new SignerCapabilityError(
+      `Ripple Custody cannot carry a sponsor's signature inside a Batch, ` +
+        `which ${inner.Sponsor ?? 'the sponsor'} would have to add to sponsor ` +
+        `${inner.Account}'s ${inner.TransactionType}. Have the sponsor fund a ` +
+        'budget with `sponsorship.create`.',
+    )
+  }
+  return toSponsorshipParams(inner)
 }
 
 /** Inputs for {@link buildBatchOperation}. */

@@ -1,5 +1,4 @@
 import BigNumber from 'bignumber.js'
-import { ConnectionError } from 'xrpl'
 
 import type { ReadAccount } from '../domain/index.js'
 import { SimpleXRPLError } from '../errors.js'
@@ -89,14 +88,40 @@ interface LedgerEntryResponse<T> {
   readonly result: { readonly node?: T }
 }
 
+/** The error code a server answers a `ledger_entry` for a missing entry with. */
+const ENTRY_NOT_FOUND = 'entryNotFound'
+
+/**
+ * Whether an error is a server saying the requested ledger entry does not
+ * exist, as opposed to failing to answer.
+ *
+ * @param error - What the request threw.
+ * @returns `true` for a missing entry.
+ */
+function isEntryNotFound(error: unknown): boolean {
+  const data: unknown =
+    typeof error === 'object' && error !== null
+      ? Reflect.get(error, 'data')
+      : undefined
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    Reflect.get(data, 'error') === ENTRY_NOT_FOUND
+  )
+}
+
 /**
  * Look up a single ledger object, returning `undefined` when it does not exist
- * (xrpld answers a missing entry with an error, which we treat as "absent").
+ * (a server answers a missing entry with an error, which we treat as
+ * "absent"). Any other failure is thrown: a busy server, a lost connection or
+ * a request the server does not understand says nothing about the entry, and
+ * reading it as "absent" would have callers act on a ledger state that is not
+ * there.
  *
  * @param host - The client the read runs against.
  * @param request - The `ledger_entry` parameters (minus `command`/`ledger_index`).
  * @returns The node, or `undefined` if it does not exist.
- * @throws If the ledger connection is lost or times out.
+ * @throws If the server fails to answer, or rejects the request.
  */
 export async function ledgerEntryNode<T>(
   host: SubmissionHost,
@@ -110,10 +135,9 @@ export async function ledgerEntryNode<T>(
     })
     return response.result.node
   } catch (error) {
-    // A lost or timed-out connection says nothing about the entry.
-    if (error instanceof ConnectionError) {
-      throw error
+    if (isEntryNotFound(error)) {
+      return undefined
     }
-    return undefined
+    throw error
   }
 }

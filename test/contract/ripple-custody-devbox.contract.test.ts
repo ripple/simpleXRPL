@@ -265,6 +265,33 @@ describeDevbox('Ripple Custody Batch (contract)', () => {
   )
 })
 
+/**
+ * Wait for the primary's budget for a sponsee to appear on the ledger, or to
+ * be gone: a read just after the intent executes can still miss it.
+ *
+ * @param client - The client.
+ * @param sponsee - The sponsee.
+ * @param present - Whether to wait for the budget to exist.
+ */
+async function budgetVisible(
+  client: SimpleXRPLClient,
+  sponsee: string,
+  present: boolean,
+): Promise<void> {
+  for (let attempt = 0; attempt < BUDGET_POLLS; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop -- polling one entry
+    const read = await client.sponsorship.retrieve({ sponsee })
+    if ((read.data !== undefined) === present) {
+      return
+    }
+    // eslint-disable-next-line no-await-in-loop -- polling one entry
+    await new Promise((resolve) => {
+      setTimeout(resolve, BUDGET_POLL_MS)
+    })
+  }
+  throw new Error('The sponsorship budget never reached the expected state')
+}
+
 describeDevbox('Ripple Custody confidential MPT (contract)', () => {
   let custody: RippleCustody
   let client: SimpleXRPLClient
@@ -459,6 +486,49 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
   )
 
   it(
+    'has a sponsor’s budget pay a confidential operation’s fee',
+    async () => {
+      // Custody builds the transaction, so it adds the sponsor itself, from
+      // the order's sponsorship parameter. It sponsors from a budget only.
+      await client.sponsorship.create({ sponsee: RECIPIENT, feeBudget: '1' })
+      await budgetVisible(client, RECIPIENT, true)
+      const ledger = new Client(XRPLD_URL)
+      await ledger.connect()
+      try {
+        const converted = await client.token.convertToPublic(
+          { amount: units('50'), mergeFirst: false },
+          { from: RECIPIENT, sponsor: { account: PRIMARY } },
+        )
+
+        expect(converted.source).toBe('custody')
+        expect(converted.sponsorship).toStrictEqual({
+          sponsor: PRIMARY,
+          feePaid: true,
+          reserveCovered: false,
+          source: 'pool',
+        })
+        const { result: onLedger } = await ledger.request({
+          command: 'tx',
+          transaction: converted.txHash as string,
+        })
+        expect(onLedger.tx_json).toMatchObject({
+          TransactionType: 'ConfidentialMPTConvertBack',
+          Account: RECIPIENT,
+          Sponsor: PRIMARY,
+          // A confidential transaction creates nothing: the fee only.
+          SponsorFlags: 1,
+        })
+        expect(onLedger.tx_json.SponsorSignature).toBeUndefined()
+      } finally {
+        await ledger.disconnect()
+        await client.sponsorship.delete({ sponsee: RECIPIENT })
+        await budgetVisible(client, RECIPIENT, false)
+      }
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
     'locks the holder and claws its confidential balance back as the issuer',
     async () => {
       const clawed = await client.token.confidentialClawback({
@@ -469,8 +539,8 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
       expect(clawed.source).toBe('custody')
       expect(clawed.txHash).toMatch(HASH)
       expect(clawed.intent.lockTxHash).toMatch(HASH)
-      // 600 converted, 250 sent, 100 converted back.
-      expect(clawed.intent.amount).toBe('250')
+      // 600 converted, 250 sent, 100 and 50 converted back.
+      expect(clawed.intent.amount).toBe('200')
     },
     CONFIDENTIAL_TEST_TIMEOUT_MS,
   )
@@ -484,6 +554,9 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
   // co-sign as a sponsor, so a budget is the only way it sponsors.
   const SPONSOR = RECIPIENT
   const SPONSEE = PRIMARY
+
+  // The token the Batch test issues, for the test after it to remove.
+  let batchTokenId: string | undefined
 
   /**
    * The sponsor's budget for the sponsee, as the ledger shows it.
@@ -563,7 +636,7 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         feeBudget: '1',
         // Custody sets its own fee, well above the network minimum.
         maxFeeDrops: '1000',
-        reserveCount: 1,
+        reserveCount: 2,
       })
       const funded = await budgetWhen((data) => data !== undefined)
       expect(funded).toMatchObject({
@@ -571,7 +644,7 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         sponsee: SPONSEE,
         feeBudget: '1',
         maxFeeDrops: '1000',
-        reserveCount: 1,
+        reserveCount: 2,
         requireSignForFee: false,
         requireSignForReserve: false,
       })
@@ -600,6 +673,12 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         SponsorFlags: 1,
       })
       expect(onLedger.tx_json.SponsorSignature).toBeUndefined()
+      expect(result.sponsorship).toStrictEqual({
+        sponsor: SPONSOR,
+        feePaid: true,
+        reserveCovered: false,
+        source: 'pool',
+      })
       const fee = BigInt(onLedger.tx_json.Fee as string)
       const drawn = await budgetWhen((data) => data?.feeBudget !== '1')
       expect(BigInt(xrpToDrops(drawn?.feeBudget as string))).toBe(
@@ -659,12 +738,88 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         const sponsor = await client.account.retrieve({ account: SPONSOR })
         expect(sponsor.data.sponsoringOwnerCount).toBeGreaterThanOrEqual(1)
 
-        // The budget's one reserve allowance is spent.
-        const spent = await budgetWhen((data) => data?.reserveCount === 0)
-        expect(spent?.reserveCount).toBe(0)
+        // One of the budget's two reserve allowances is spent.
+        const spent = await budgetWhen((data) => data?.reserveCount === 1)
+        expect(spent?.reserveCount).toBe(1)
       } finally {
         await client.token.destroy({ mptIssuanceId }, { from: SPONSEE })
       }
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'draws a batched operation’s reserve from the budget',
+    async () => {
+      const issued = await client.token.issue({
+        metadata: {
+          ticker: 'SPB',
+          name: 'Sponsored Batch Test',
+          icon: 'https://example.org/icon.png',
+          asset_class: 'other',
+          issuer_name: 'Example Co.',
+        },
+      })
+      const { mptIssuanceId } = issued.intent
+      batchTokenId = mptIssuanceId
+      const result = await client.batch.submit(
+        'allOrNothing',
+        (op) => [
+          op.token.authorize(
+            { mptIssuanceId },
+            { sponsor: { account: SPONSOR } },
+          ),
+          op.xrp.transfer({ to: SPONSOR, amount: '0.01' }),
+        ],
+        { from: SPONSEE },
+      )
+      expect(result.intent.status).toBe('success')
+      const { result: onLedger } = await ledger.request({
+        command: 'tx',
+        transaction: result.txHash as string,
+      })
+      const inner = (
+        onLedger.tx_json as unknown as {
+          RawTransactions: Array<{ RawTransaction: Record<string, unknown> }>
+        }
+      ).RawTransactions[0].RawTransaction
+      expect(inner).toMatchObject({
+        TransactionType: 'MPTokenAuthorize',
+        Sponsor: SPONSOR,
+        // Inside a Batch only the reserve can be sponsored.
+        SponsorFlags: 2,
+      })
+      expect(inner.SponsorSignature).toBeUndefined()
+      const { result: holding } = await ledger.request({
+        command: 'ledger_entry',
+        mptoken: { mpt_issuance_id: mptIssuanceId, account: SPONSEE },
+        ledger_index: 'validated',
+      })
+      expect(Reflect.get(holding.node, 'Sponsor')).toBe(SPONSOR)
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  // Also the clean-up: each run would otherwise leave the sponsor holding
+  // one more reserve.
+  it(
+    'frees the sponsored entry when the holder opts out again',
+    async () => {
+      if (batchTokenId === undefined) {
+        throw new Error('The Batch test created no token to clean up')
+      }
+      await client.token.unauthorize(
+        { mptIssuanceId: batchTokenId },
+        { from: SPONSEE },
+      )
+      await client.token.destroy({ mptIssuanceId: batchTokenId })
+      await expect(
+        ledger.request({
+          command: 'ledger_entry',
+          mptoken: { mpt_issuance_id: batchTokenId, account: SPONSEE },
+          ledger_index: 'validated',
+        }),
+      ).rejects.toThrow(/not found/iu)
     },
     LIVE_TIMEOUT_MS,
   )

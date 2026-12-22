@@ -361,7 +361,15 @@ checked against the version: the ledger decides whether it is valid.
   `sponsor` option on other writes, go out as `v0_CreateTransactionOrder`
   intents, so they pass through the account's approval policy.
   `sponsorship.transfer` and `sponsorship.end` have no Custody operation yet
-  and need `allowRawSigning`.
+  and need `allowRawSigning`. `sponsorship.end` with `fundShortfall` is
+  refused: its Batch would hold a `SponsorshipTransfer`, which a Custody Batch
+  can't carry.
+- **Confidential operations.** A sponsor on a confidential operation whose key
+  Custody holds goes in the order's `sponsorship` parameter, and Custody adds
+  it to the transaction it builds. The sponsor pays the fee only.
+- **Batches.** A sponsored operation in a Batch from a Custody account goes in
+  its entry's `sponsorship` parameter. It must draw on a budget: Custody can't
+  collect a sponsor's signature on the Batch.
 - **Fees.** Custody sets its own fee on the transactions it builds, which can
   be well above the network minimum. A budget's `maxFeeDrops` must leave room
   for it, or the ledger rejects the sponsored write.

@@ -24,6 +24,7 @@ import {
   buildEnvelopeRequest,
   buildProposeEnvelope,
 } from '../mapping/propose-envelope.js'
+import { assertSponsoredEntriesSupported } from '../mapping/sponsorship.js'
 
 import {
   assertCosignersCanSign,
@@ -332,6 +333,7 @@ export async function proposeBatchIntent(
   batch.RawTransactions.forEach((raw, index) => {
     toBatchInnerOperation(raw.RawTransaction, request.partyRefs?.[index])
   })
+  assertSponsoredEntriesSupported(state.versionGuard, batch)
 
   let operation: BatchOperation
   if (cosigners.length === 0) {

@@ -1,9 +1,14 @@
-import { Wallet } from 'xrpl'
+import { RippledError, Wallet } from 'xrpl'
 
-import { IntentValidationError } from '../../../src/index.js'
+import {
+  IntentValidationError,
+  MultiStepFailureError,
+  SignerCapabilityError,
+} from '../../../src/index.js'
 import type { LedgerRequest } from '../../../src/index.js'
 
 import { sponsorshipClient } from './sponsorship-fixture.js'
+import type { LedgerAnswer } from './sponsorship-fixture.js'
 
 const SERVER_INFO = {
   result: {
@@ -66,6 +71,126 @@ describe('Account.activate({ sponsored: true })', () => {
       ),
     ).rejects.toBeInstanceOf(IntentValidationError)
     expect(submitted).toHaveLength(0)
+  })
+})
+
+describe('Account.activate with the sponsor option', () => {
+  /**
+   * Answers `server_info`, for the default amount.
+   *
+   * @param request - The ledger request.
+   * @returns The reserves, or nothing.
+   */
+  function reserves(request: LedgerRequest): LedgerAnswer {
+    return request.command === 'server_info' ? SERVER_INFO : undefined
+  }
+
+  it('has a sponsor on this client pay both steps, co-signing each', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: reserves,
+    })
+    const sponsor = wallets[1].classicAddress
+    const created = client.account.create()
+    await client.account.activate(
+      { destination: created.address },
+      { sponsor: { account: sponsor } },
+    )
+    expect(submitted.map((tx) => String(tx.TransactionType))).toStrictEqual([
+      'Payment',
+      'AccountSet',
+    ])
+    expect(submitted[1]).toMatchObject({
+      Account: created.address,
+      Sponsor: sponsor,
+      SponsorFlags: 1,
+    })
+    expect(submitted[1].SponsorSignature).toBeDefined()
+  })
+
+  it('refuses, before paying, a sponsor that could not co-sign the settings step', async () => {
+    const { client, submitted } = await sponsorshipClient({ handler: reserves })
+    const created = client.account.create()
+    await expect(
+      client.account.activate(
+        { destination: created.address },
+        // Not one of this client's accounts, and a new account has no budget.
+        { sponsor: { account: Wallet.generate().classicAddress } },
+      ),
+    ).rejects.toBeInstanceOf(SignerCapabilityError)
+    expect(submitted).toHaveLength(0)
+  })
+
+  it('refuses, before paying, a new account this client could not sign for', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: reserves,
+    })
+    await expect(
+      client.account.activate(
+        { destination: Wallet.generate().classicAddress },
+        { sponsor: { account: wallets[1].classicAddress } },
+      ),
+    ).rejects.toThrow(/pass `defaultRipple: false`/u)
+    expect(submitted).toHaveLength(0)
+  })
+
+  it('checks nothing more when the settings step is skipped', async () => {
+    const outside = Wallet.generate().classicAddress
+    const { client, submitted } = await sponsorshipClient({
+      handler(request: LedgerRequest): LedgerAnswer {
+        if (request.command === 'ledger_entry' && 'sponsorship' in request) {
+          // The sponsor funded a budget for the operator.
+          return {
+            result: {
+              node: { LedgerEntryType: 'Sponsorship', FeeAmount: '100' },
+            },
+          }
+        }
+        return reserves(request)
+      },
+    })
+    await client.account.activate(
+      { destination: Wallet.generate().classicAddress, defaultRipple: false },
+      { sponsor: { account: outside } },
+    )
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toMatchObject({
+      TransactionType: 'Payment',
+      Sponsor: outside,
+    })
+  })
+
+  it('reports the payment that landed when the settings step then fails', async () => {
+    let budgetReads = 0
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler(request: LedgerRequest): LedgerAnswer {
+        if (request.command === 'ledger_entry' && 'sponsorship' in request) {
+          budgetReads += 1
+          // The checks before the payment, and the payment's own, pass; the
+          // settings step's lookup then fails.
+          if (budgetReads > 2) {
+            throw new RippledError('Server is overloaded.', {
+              error: 'slowDown',
+            })
+          }
+        }
+        return reserves(request)
+      },
+    })
+    const created = client.account.create()
+    let failure: unknown
+    try {
+      await client.account.activate(
+        { destination: created.address },
+        { sponsor: { account: wallets[1].classicAddress } },
+      )
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).toBeInstanceOf(MultiStepFailureError)
+    expect(submitted.map((tx) => String(tx.TransactionType))).toStrictEqual([
+      'Payment',
+    ])
+    expect((failure as MultiStepFailureError).committed).toHaveLength(1)
   })
 })
 

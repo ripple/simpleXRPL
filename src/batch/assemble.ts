@@ -192,8 +192,9 @@ export function buildBatch(
 /**
  * The accounts that must co-sign a Batch, following the ledger's rule: every
  * account that authorizes an inner transaction (its `Delegate` when one is set,
- * otherwise its `Account`) and every `Counterparty`, except the submitting
- * account, which signs the outer transaction instead.
+ * otherwise its `Account`), every `Counterparty`, and every sponsor an inner
+ * transaction asks to sign (with an empty `SponsorSignature`), except the
+ * submitting account, which signs the outer transaction instead.
  *
  * @param account - The submitting account's address.
  * @param inners - The Batch's operations.
@@ -213,6 +214,11 @@ export function requiredBatchSigners(
       const counterparty: unknown = Reflect.get(inner, 'Counterparty')
       if (typeof counterparty === 'string') {
         required.add(counterparty)
+      }
+      // An empty `SponsorSignature` asks for the sponsor's signature on the
+      // Batch; a sponsor drawing on a budget signs nothing.
+      if (inner.SponsorSignature !== undefined && inner.Sponsor !== undefined) {
+        required.add(inner.Sponsor)
       }
     }
   }

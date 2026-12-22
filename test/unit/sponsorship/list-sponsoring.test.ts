@@ -84,6 +84,13 @@ describe('Account.listSponsoring', () => {
                 index: 'H8',
                 Sponsor: sponsor,
               },
+              {
+                // A budget names its owner `Owner`: the sponsor itself.
+                LedgerEntryType: 'Sponsorship',
+                index: 'I9',
+                Owner: sponsor,
+                Sponsee: 'rSponsee',
+              },
             ],
           },
         }
@@ -113,6 +120,7 @@ describe('Account.listSponsoring', () => {
       { type: 'RippleState', index: 'F6', owner: 'rHigh' },
       { type: 'RippleState', index: 'G7', owner: 'rHigh2' },
       { type: 'SignerList', index: 'H8', owner: null },
+      { type: 'Sponsorship', index: 'I9', owner: wallets[0].classicAddress },
     ])
     expect(data[0].entry.Account).toBe('rSponsoredAccount')
   })
@@ -134,7 +142,7 @@ describe('Account.listSponsoring', () => {
     expect(requests[0].deletion_blockers_only).toBeUndefined()
   })
 
-  it('says it needs Clio when the server does not have the method', async () => {
+  it('says no server serves the method yet when the connected one does not', async () => {
     const { client } = await sponsorshipClient({
       handler() {
         throw new RippledError('Unknown method.', {
@@ -145,7 +153,9 @@ describe('Account.listSponsoring', () => {
     })
     const listing = client.account.listSponsoring()
     await expect(listing).rejects.toBeInstanceOf(SimpleXRPLError)
-    await expect(listing).rejects.toThrow(/needs a Clio server/u)
+    await expect(listing).rejects.toThrow(
+      /needs a server that serves the proposed `account_sponsoring` method/u,
+    )
   })
 
   it('passes any other server error through', async () => {

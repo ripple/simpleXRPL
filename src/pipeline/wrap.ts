@@ -14,37 +14,24 @@ export function withIntent<T>(
 ): SubmissionResult<T> {
   const { intentId, txHash, idempotencyKey, quarantineReleaseIntentIds } =
     result
+  const fields = {
+    intent,
+    intentId,
+    txHash,
+    idempotencyKey,
+    quarantineReleaseIntentIds,
+    // Only a sponsored write has one; an unsponsored result has no such key.
+    ...(result.sponsorship === undefined
+      ? {}
+      : { sponsorship: result.sponsorship }),
+  }
   switch (result.source) {
     case 'custody':
-      return {
-        intent,
-        intentId,
-        txHash,
-        idempotencyKey,
-        quarantineReleaseIntentIds,
-        source: 'custody',
-        response: result.response,
-      }
+      return { ...fields, source: 'custody', response: result.response }
     case 'palisade':
-      return {
-        intent,
-        intentId,
-        txHash,
-        idempotencyKey,
-        quarantineReleaseIntentIds,
-        source: 'palisade',
-        response: result.response,
-      }
+      return { ...fields, source: 'palisade', response: result.response }
     case 'xrpld':
     default:
-      return {
-        intent,
-        intentId,
-        txHash,
-        idempotencyKey,
-        quarantineReleaseIntentIds,
-        source: 'xrpld',
-        response: result.response,
-      }
+      return { ...fields, source: 'xrpld', response: result.response }
   }
 }

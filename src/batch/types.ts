@@ -3,6 +3,7 @@ import type {
   ReadAccount,
   SubmissionResult,
 } from '../domain/index.js'
+import type { SponsorOption } from '../sponsorship/types.js'
 import type {
   AccountVertical,
   Credential,
@@ -34,13 +35,32 @@ export interface BatchOperation {
 }
 
 /**
- * The only option a batched operation takes. Fees, dry-runs and idempotency
+ * The options a batched operation takes. Fees, dry-runs and idempotency
  * belong to the Batch as a whole, so a write method's other options are not
  * offered here.
  */
 export interface BatchOperationOptions {
   /** The account this operation acts as; defaults to the Batch's `from`. */
   readonly from?: AccountSelector
+
+  /**
+   * Have another account hold the reserve of the entry this operation creates
+   * (a trust line, an MPToken...). Inside a Batch the submitter pays every
+   * fee, so a sponsor covers the reserve only: `fee: true` is refused, and so
+   * is a sponsor on an operation that creates nothing, or on a confidential
+   * one (those can only have their fee sponsored).
+   *
+   * A sponsor with a budget for the operation's account draws on it. Without
+   * one, the sponsor signs the Batch, so it must be one of this client's
+   * accounts on a signer that can co-sign a Batch; a sponsor that is the
+   * Batch's `from` account signs it anyway. A Batch submitted by Ripple
+   * Custody takes budget-backed sponsors only. Operations that together draw
+   * more reserves from one budget than it has left are refused.
+   *
+   * The Batch's result has no `sponsorship` summary: the sponsor fields are
+   * on each inner transaction, as `batch.retrieve` reads them back.
+   */
+  readonly sponsor?: SponsorOption
 }
 
 /** A vertical write method, re-typed to queue the operation instead. */
@@ -72,8 +92,9 @@ export type BatchView<Vertical, Methods extends keyof Vertical> = {
  * when the Batch is assembled, each against the balance the operations before
  * it leave behind, so a merge and a send can share a Batch.
  *
- * `from` is the only option a batched operation accepts; it defaults to the
- * Batch's own `from`. Fees, dry-runs and idempotency belong to the Batch.
+ * `from` and `sponsor` are the only options a batched operation accepts;
+ * `from` defaults to the Batch's own `from`. Fees, dry-runs and idempotency
+ * belong to the Batch.
  *
  * An operation belongs to the `submit` call whose builder made it, and can be
  * used in its array once.

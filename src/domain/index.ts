@@ -25,6 +25,7 @@ export type {
   ResolvedParty,
   SignedEnvelope,
   SponsorSignRequest,
+  SponsorshipSummary,
   SubmissionContext,
   SubmissionHandle,
   SubmissionResult,

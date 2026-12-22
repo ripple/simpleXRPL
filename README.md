@@ -322,8 +322,11 @@ A sponsor authorizes this in one of two ways:
   ```
 
   `sponsorship.update`, `delete`, `retrieve`, and `list` manage it. When a
-  budget exists it always governs: the SDK checks before sending that it
-  covers the write.
+  budget exists it always governs: the SDK checks before sending that it has
+  what the write draws on. A budget with no `reserveCount` pays fees only, so
+  a write that creates an object is refused unless you pass `reserve: false`
+  for the account to hold that reserve itself. The fee is checked against the
+  budget's cap too, except where a custodian sets the fee itself.
 
 - **A co-signature.** With no budget, or when the budget was created with
   `requireSignForFee` / `requireSignForReserve`, the sponsor signs each
@@ -338,16 +341,35 @@ The sponsor can also carry an account's base reserve. `account.activate` with
 await client.account.activate({ destination: newAddress, sponsored: true })
 ```
 
-To move an existing object or account onto a sponsor, the new sponsor and the
-owner call `sponsorship.transfer`. `sponsorship.end` ends a sponsorship, from
-either side, and checks first that the owner can carry the reserve itself.
+A sponsored write's result says who paid and how, in `result.sponsorship`:
+`{ sponsor, feePaid, reserveCovered, source }`, where `source` is `'pool'` for
+a budget and `'cosigned'` for a co-signature. `source` says how the sponsor
+authorized the write, not where the XRP came from: a budget that requires the
+sponsor's signature reports `'cosigned'` and still pays. It is absent on a
+write with no sponsor, and on a Batch's result. An asynchronous submission's
+handle carries it too.
+
+To move an existing object or account onto a sponsor, its owner calls
+`sponsorship.transfer` and names the new sponsor, which authorizes it like any
+sponsored write. Moving an account's own base reserve always needs the
+sponsor's co-signature. Pass `sponsorPaysFee: true` to have the new sponsor pay
+the fee as well, which an account holding no XRP of its own needs.
+
+`sponsorship.end` ends a sponsorship, from either side, and checks first that
+the owner can carry the reserve itself. When it can't, the sponsor can pass
+`fundShortfall: true` to pay the difference and end the sponsorship in one
+all-or-nothing Batch, so the owner can't spend the payment first. The sponsor
+doesn't get that XRP back, so it is off by default; without it, the error
+states how much the owner is short.
+
 `account.retrieve` reports an account's sponsor and how its reserve splits, and
 `account.listSponsored` lists the objects someone else sponsors for it. The
-IOU, token, and credential reads give each object's `sponsor` (`null` when
-its owner carries the reserve); a trust line also gives `lowSponsor` and
-`highSponsor` for its two sides. `account.listSponsoring` lists the
-other way round, what an account sponsors; only a Clio server with
-sponsorship support answers it.
+IOU, token, and credential reads give each object's `sponsor` (`null` when its
+owner carries the reserve); a trust line also gives `lowSponsor` and
+`highSponsor` for its two sides. `account.listSponsoring` lists the other way
+round, what an account sponsors. It is experimental: it uses the
+`account_sponsoring` method proposed with the amendment, which no server serves
+yet, so for now it throws.
 
 Each signer handles sponsored writes differently:
 
@@ -357,7 +379,19 @@ Each signer handles sponsored writes differently:
 - **Palisade** can't carry a sponsor on its native operations, so a sponsored
   write needs `allowRawSigning`.
 
-A write inside a Batch can't take the `sponsor` option.
+The confidential token operations take the `sponsor` option too. A
+confidential transaction creates nothing, so the sponsor pays its fee only,
+and the fee of any merge or lock the operation runs first.
+
+Inside a Batch the submitter pays every fee, so a batched operation's `sponsor`
+covers only the reserve of what it creates (`fee: true` is refused). A sponsor
+with a budget draws on it; one without a budget signs the Batch, so it must be
+one of the client's accounts. For an all-or-nothing Batch the SDK checks that
+each budget covers all the operations that draw on it. A Batch from a Ripple
+Custody account takes budget-backed sponsors only, and a confidential operation
+in a Batch takes no sponsor.
+
+See [`examples/16-sponsored-fees.ts`](./examples/16-sponsored-fees.ts).
 
 ## Native operations and the raw-signing fallback
 

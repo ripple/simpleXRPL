@@ -290,6 +290,33 @@ export interface SubmissionResultFields<T> {
    * is off, the transactor moves no tokens, or nothing was quarantined.
    */
   readonly quarantineReleaseIntentIds?: readonly string[]
+
+  /**
+   * Who paid for a sponsored write and how it was authorized; absent when the
+   * write named no sponsor. It states what the submitted transaction asked
+   * for (its `Sponsor` and `SponsorFlags`), which the ledger applies in full
+   * or not at all: a write that lands successfully drew exactly this.
+   */
+  readonly sponsorship?: SponsorshipSummary
+}
+
+/** How a sponsored write was paid for (see {@link SubmissionResultFields.sponsorship}). */
+export interface SponsorshipSummary {
+  /** The sponsor's address. */
+  readonly sponsor: string
+
+  /** Whether the sponsor paid the transaction fee. */
+  readonly feePaid: boolean
+
+  /** Whether the sponsor holds the reserve of the entry the write created. */
+  readonly reserveCovered: boolean
+
+  /**
+   * How the sponsor authorized it: `'pool'` drew on a budget it funded with
+   * `sponsorship.create`, `'cosigned'` carried the sponsor's own signature.
+   * A budget's limits govern a co-signed write too.
+   */
+  readonly source: 'pool' | 'cosigned'
 }
 
 /**
@@ -332,6 +359,12 @@ export interface SubmissionHandle {
 
   /** Cancel the pending intent where the backend supports it. */
   readonly cancel?: () => Promise<void>
+
+  /**
+   * How a sponsored write is paid for; absent when it named no sponsor. The
+   * results `poll` and `wait` return carry it too.
+   */
+  readonly sponsorship?: SponsorshipSummary
 }
 
 /**
@@ -418,6 +451,13 @@ export interface ConfidentialSubmitRequest {
 
   /** The submission context; `context.account` is the submitting account. */
   readonly context: SubmissionContext
+
+  /**
+   * The sponsor paying the operation's fee from a budget, when the caller
+   * named one: its address and the transaction's `SponsorFlags`. The backend
+   * builds the transaction, so it adds the sponsor fields itself.
+   */
+  readonly sponsorship?: { readonly sponsor: string; readonly flags: number }
 }
 
 /** What a backend reports back for a confidential operation it carried out. */

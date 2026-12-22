@@ -62,7 +62,6 @@ import type {
   TokenRetrieveResult,
   TokenTransferOptions,
   TokenTransferParams,
-  TokenConfidentialWriteOptions,
   TokenWriteOptions,
 } from './token.types.js'
 
@@ -156,9 +155,6 @@ export class Token {
     options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenIssueIntent>> {
     const account = this.host.resolveAccount(options?.from)
-    if (params.allowConfidentialBalance ?? false) {
-      refuseSponsor(options, 'Token.issue with allowConfidentialBalance')
-    }
     const keys = await confidentialIssueKeys(this.host, account, params)
 
     const result = await submitTransaction(this.host, {
@@ -485,9 +481,8 @@ export class Token {
    */
   public async enableConfidential(
     params: TokenEnableConfidentialParams,
-    options?: TokenConfidentialWriteOptions,
+    options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenEnableConfidentialIntent>> {
-    refuseSponsor(options, 'Token.enableConfidential')
     return enableConfidential(this.host, params, options)
   }
 
@@ -519,9 +514,8 @@ export class Token {
    */
   public async convertToConfidential(
     params: TokenConvertToConfidentialParams,
-    options?: TokenConfidentialWriteOptions,
+    options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenConvertToConfidentialIntent>> {
-    refuseSponsor(options, 'Token.convertToConfidential')
     return convertToConfidential(this.host, params, options)
   }
 
@@ -554,9 +548,8 @@ export class Token {
    */
   public async confidentialTransfer(
     params: TokenConfidentialTransferParams,
-    options?: TokenConfidentialWriteOptions,
+    options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenConfidentialTransferIntent>> {
-    refuseSponsor(options, 'Token.confidentialTransfer')
     return confidentialTransfer(this.host, params, options)
   }
 
@@ -576,9 +569,8 @@ export class Token {
    */
   public async mergeInbox(
     params: TokenMergeInboxParams,
-    options?: TokenConfidentialWriteOptions,
+    options?: TokenWriteOptions,
   ): Promise<SubmissionResult<{ mptIssuanceId: string }>> {
-    refuseSponsor(options, 'Token.mergeInbox')
     return mergeInbox(this.host, params, options)
   }
 
@@ -599,9 +591,8 @@ export class Token {
    */
   public async convertToPublic(
     params: TokenConvertToPublicParams,
-    options?: TokenConfidentialWriteOptions,
+    options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenConvertToPublicIntent>> {
-    refuseSponsor(options, 'Token.convertToPublic')
     return convertToPublic(this.host, params, options)
   }
 
@@ -629,9 +620,8 @@ export class Token {
    */
   public async confidentialClawback(
     params: TokenConfidentialClawbackParams,
-    options?: TokenConfidentialWriteOptions,
+    options?: TokenWriteOptions,
   ): Promise<SubmissionResult<TokenConfidentialClawbackIntent>> {
-    refuseSponsor(options, 'Token.confidentialClawback')
     return confidentialClawback(this.host, params, options)
   }
 
@@ -686,26 +676,5 @@ export class Token {
       )
     }
     return mptIssuanceId
-  }
-}
-
-/**
- * Refuse the `sponsor` option on a confidential operation, which takes none,
- * before anything is sent (the type leaves it out; this catches a caller that
- * passes it anyway).
- *
- * @param options - The caller's options.
- * @param method - The operation, for the error.
- * @throws {@link IntentValidationError} if `sponsor` is set.
- */
-function refuseSponsor(options: object | undefined, method: string): void {
-  if (
-    options !== undefined &&
-    'sponsor' in options &&
-    options.sponsor !== undefined
-  ) {
-    throw new IntentValidationError(
-      `${method} does not support the \`sponsor\` option yet.`,
-    )
   }
 }

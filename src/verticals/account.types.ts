@@ -83,9 +83,9 @@ export interface AccountActivateParams {
   readonly sponsored?: boolean
   /**
    * Enable rippling on the new account (an `AccountSet` it submits). On a
-   * sponsored account the operator pays that transaction's fee, which needs
-   * the operator on a local or external signer, or a sponsorship budget it
-   * funded for the account.
+   * sponsored account the operator pays that transaction's fee by co-signing
+   * it (a new account has no budget yet), which needs both the operator and
+   * the new account on local or external signers.
    *
    * @defaultValue `true`, or `false` when `sponsored`
    */
