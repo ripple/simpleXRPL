@@ -73,7 +73,9 @@ jobs:
   # --runInBand.
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The tier runs one suite after another and takes about a quarter of an
+    # hour; the margin is for a slow faucet or ledger.
+    timeout-minutes: 25
     strategy:
       matrix:
         node-version: [22.x]
