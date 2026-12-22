@@ -664,3 +664,50 @@ describe('reading the confidential balance of an account whose signer holds the 
     expect(balance.data).toMatchObject({ total: '700', decryptedAs: 'issuer' })
   })
 })
+
+describe('a sponsor on an operation the signer builds itself', () => {
+  it('hands the signer the sponsor a budget authorizes', async () => {
+    const world = await custodialWorld()
+    await setCustodialBalance(world)
+    world.ledger.budget = {
+      LedgerEntryType: 'Sponsorship',
+      Flags: 0,
+      FeeAmount: '1000000',
+      RemainingOwnerCount: 0,
+    }
+
+    const result = await world.client.token.mergeInbox(
+      { mptIssuanceId: world.mptIssuanceId },
+      { from: world.custodial, sponsor: { account: world.alice } },
+    )
+
+    expect(world.signer.confidential).toHaveLength(1)
+    // spfSponsorFee: a confidential transaction creates nothing.
+    expect(world.signer.confidential[0].sponsorship).toStrictEqual({
+      sponsor: world.alice,
+      flags: 1,
+    })
+    expect(result.sponsorship).toStrictEqual({
+      sponsor: world.alice,
+      feePaid: true,
+      reserveCovered: false,
+      source: 'pool',
+    })
+  })
+
+  it('refuses a sponsor with no budget, since the signer takes no co-signature', async () => {
+    const world = await custodialWorld()
+    await setCustodialBalance(world)
+
+    const error = await failureOf(
+      world.client.token.mergeInbox(
+        { mptIssuanceId: world.mptIssuanceId },
+        { from: world.custodial, sponsor: { account: world.alice } },
+      ),
+    )
+
+    expect(error).toBeInstanceOf(SignerCapabilityError)
+    expect((error as Error).message).toMatch(/takes no co-signature/u)
+    expect(world.signer.confidential).toHaveLength(0)
+  })
+})

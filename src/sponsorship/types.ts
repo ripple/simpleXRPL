@@ -141,6 +141,16 @@ export interface SponsorshipEndParams {
    * when the sponsee ends its own sponsorship.
    */
   readonly sponsee?: string
+  /**
+   * When the owner cannot carry the reserve itself, have the sponsor pay it
+   * the difference and end the sponsorship in one all-or-nothing Batch. The
+   * sponsor does not get that XRP back. Only for the sponsor (with
+   * `sponsee`), and only on a local or external (KMS/HSM) signer. Without it,
+   * a shortfall is an error that states the amount.
+   *
+   * @defaultValue `false`
+   */
+  readonly fundShortfall?: boolean
 }
 
 /** Parameters for `Sponsorship.retrieve`. */
@@ -246,6 +256,11 @@ export interface SponsorshipEndIntent {
   readonly objectID: string | undefined
   /** The account that carries the reserve again. */
   readonly sponsee: string
+  /**
+   * The XRP the sponsor paid the owner to carry the reserve, when
+   * `fundShortfall` paid one; absent otherwise.
+   */
+  readonly funded?: string
 }
 
 /** The result of a `Sponsorship` budget write. */

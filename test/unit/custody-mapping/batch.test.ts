@@ -381,3 +381,63 @@ describe('buildBatchOperation with a misplaced party reference', () => {
     ).toThrow(IntentValidationError)
   })
 })
+
+describe('buildBatchOperation with a sponsored entry', () => {
+  /**
+   * An inner MPToken authorization by `OTHER`.
+   *
+   * @param overrides - Fields to add or replace.
+   * @returns The inner transaction.
+   */
+  function authorize(overrides: Partial<Inner> = {}): Inner {
+    return {
+      TransactionType: 'MPTokenAuthorize',
+      Account: OTHER,
+      MPTokenIssuanceID: '0000000100000000000000000000000000000000000000AB',
+      Flags: GlobalFlags.tfInnerBatchTxn,
+      Sequence: 7,
+      ...overrides,
+    } as Inner
+  }
+
+  it('names the sponsor of an entry a budget pays for', () => {
+    const operation = buildBatchOperation({
+      batch: batchOf(
+        [
+          authorize({ Sponsor: SUBMITTER, SponsorFlags: 2 }),
+          payment(SUBMITTER, { Sequence: 8 }),
+        ],
+        { Sequence: 6 },
+      ),
+      sequencing: 'explicit',
+    })
+
+    expect(operation.entries[0]).toMatchObject({
+      type: 'ParticipantOperation',
+      sponsorship: {
+        sponsor: { type: 'Address', address: SUBMITTER },
+        flags: ['spfSponsorReserve'],
+      },
+    })
+    expect(operation.entries[1]).not.toHaveProperty('sponsorship')
+  })
+
+  it('refuses an entry whose sponsor would have to sign the Batch', () => {
+    expect(() =>
+      buildBatchOperation({
+        batch: batchOf(
+          [
+            authorize({
+              Sponsor: DESTINATION,
+              SponsorFlags: 2,
+              SponsorSignature: { SigningPubKey: '' },
+            }),
+            payment(SUBMITTER, { Sequence: 8 }),
+          ],
+          { Sequence: 6 },
+        ),
+        sequencing: 'explicit',
+      }),
+    ).toThrow(/cannot carry a sponsor's signature inside a Batch/u)
+  })
+})

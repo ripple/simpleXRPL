@@ -61,6 +61,42 @@ describe('the sponsor option', () => {
     expect(autofilled[0].signersCount).toBeUndefined()
   })
 
+  it('reports a budget-paid write on its result', async () => {
+    const { client, wallets } = await sponsorshipClient({
+      handler: withBudget(budgetEntry()),
+    })
+    const result = await client.token.authorize(
+      { mptIssuanceId: MPT_ID },
+      { sponsor: { account: wallets[1].classicAddress } },
+    )
+    expect(result.sponsorship).toStrictEqual({
+      sponsor: wallets[1].classicAddress,
+      feePaid: true,
+      reserveCovered: true,
+      source: 'pool',
+    })
+  })
+
+  it('reports a co-signed write on its result', async () => {
+    const { client, wallets } = await sponsorshipClient()
+    const result = await client.account.set(
+      { domain: 'example.com' },
+      { sponsor: { account: wallets[1].classicAddress } },
+    )
+    expect(result.sponsorship).toStrictEqual({
+      sponsor: wallets[1].classicAddress,
+      feePaid: true,
+      reserveCovered: false,
+      source: 'cosigned',
+    })
+  })
+
+  it('reports nothing on an unsponsored write', async () => {
+    const { client } = await sponsorshipClient()
+    const result = await client.account.set({ domain: 'example.com' })
+    expect(result).not.toHaveProperty('sponsorship')
+  })
+
   it('co-signs when the budget requires the signature for what the write draws', async () => {
     const { client, wallets, submitted } = await sponsorshipClient({
       // lsfSponsorshipRequireSignForFee
@@ -147,21 +183,6 @@ describe('the sponsor option', () => {
         },
       ),
     ).rejects.toThrow(/fee, the reserve, or both/u)
-  })
-
-  it('is refused on a write inside a Batch, where its types do not offer it', async () => {
-    const { client, wallets } = await sponsorshipClient()
-    await expect(
-      client.batch.submit('allOrNothing', (op) => [
-        op.account.set(
-          { domain: 'example.com' },
-          // The Batch options leave `sponsor` out; this checks the guard
-          // behind them.
-          { sponsor: { account: wallets[1].classicAddress } } as never,
-        ),
-        op.account.set({ domain: 'example.org' }),
-      ]),
-    ).rejects.toThrow(/not supported on a write inside a Batch/u)
   })
 
   it('leaves IOU.issue steps the sponsor submits itself unsponsored', async () => {

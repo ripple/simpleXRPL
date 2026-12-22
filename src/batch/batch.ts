@@ -1,39 +1,12 @@
-import { combineBatchSigners, decode, hashes } from 'xrpl'
-import type { Batch as BatchTransaction, BatchSigner, Transaction } from 'xrpl'
-
-import type {
-  Account,
-  PartyRefs,
-  SubmissionContext,
-  SubmissionResult,
-} from '../domain/index.js'
-import {
-  BatchFailedError,
-  IntentValidationError,
-  SignerCapabilityError,
-} from '../errors.js'
+import type { SubmissionResult } from '../domain/index.js'
 import { uuidV7 } from '../ids/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
-import { withIntent } from '../pipeline/index.js'
-import { validateProtocol } from '../pipeline/pipeline.js'
 
-import {
-  assertBatchMode,
-  autofillBatch,
-  buildBatch,
-  plainInners,
-  requiredBatchSigners,
-} from './assemble.js'
-import type { BatchInner } from './assemble.js'
+import { assertBatchMode } from './assemble.js'
 import { captureBatch } from './capture.js'
 import { collectInners } from './collect.js'
+import { submitCollected } from './flow.js'
 import { retrieveBatch } from './reads.js'
-import {
-  deriveBatchStatus,
-  assertLandedBatchMatches,
-  readLandedBatch,
-  resolveBatchSteps,
-} from './results.js'
 import type {
   BatchBuilder,
   BatchMode,
@@ -41,150 +14,8 @@ import type {
   BatchOutcome,
   BatchRetrieveParams,
   BatchRetrieveResult,
-  BatchStep,
   BatchSubmitOptions,
 } from './types.js'
-
-/** The signer kinds that sign a Batch the SDK assembles for them. */
-const SUBMITTER_KINDS: ReadonlySet<string> = new Set(['local', 'external'])
-
-/**
- * Narrow a transaction to a Batch.
- *
- * @param transaction - The transaction to check.
- * @returns The same transaction, typed as a Batch.
- * @throws {@link IntentValidationError} if it is not one.
- */
-function asBatch(transaction: Transaction): BatchTransaction {
-  if (transaction.TransactionType !== 'Batch') {
-    throw new IntentValidationError(
-      `Expected a Batch transaction, got ${transaction.TransactionType}.`,
-    )
-  }
-  return transaction
-}
-
-/**
- * Check that every account involved is held by a signer that can play its
- * part, before anything is signed.
- *
- * @param submitter - The account submitting the Batch.
- * @param cosigners - The other accounts with a transaction in it.
- * @throws {@link SignerCapabilityError} naming the account that cannot.
- */
-function assertSignersCanBatch(
-  submitter: Account,
-  cosigners: readonly Account[],
-): void {
-  if (
-    !SUBMITTER_KINDS.has(submitter.signer.kind) &&
-    submitter.signer.submitBatch === undefined
-  ) {
-    throw new SignerCapabilityError(
-      `A ${submitter.signer.kind} account cannot submit a Batch yet. ` +
-        'Submit it from an account held by a local, external or Ripple ' +
-        'Custody signer.',
-    )
-  }
-  for (const cosigner of cosigners) {
-    if (cosigner.signer.signBatch === undefined) {
-      throw new SignerCapabilityError(
-        `${cosigner.address} has a transaction in this Batch, but its signer ` +
-          `(${cosigner.signer.kind}) cannot co-sign a Batch yet.`,
-      )
-    }
-  }
-}
-
-/**
- * Collect every co-signer's signature and attach them to the Batch in the
- * order the ledger requires.
- *
- * @param batch - The autofilled Batch.
- * @param cosigners - The accounts that must co-sign it.
- * @returns The Batch carrying its `BatchSigners`, ready for the submitter.
- */
-async function cosign(
-  batch: BatchTransaction,
-  cosigners: readonly Account[],
-): Promise<BatchTransaction> {
-  const signatures: BatchSigner[] = []
-  for (const account of cosigners) {
-    // eslint-disable-next-line no-await-in-loop -- one at a time: a refusal stops the rest being asked
-    const signature = await account.signer.signBatch?.({ batch, account })
-    if (signature === undefined) {
-      throw new SignerCapabilityError(
-        `${account.address}'s signer cannot co-sign a Batch.`,
-      )
-    }
-    signatures.push(signature)
-  }
-  // The client library owns the signer ordering (and re-checks that every
-  // signature covers the same Batch); it hands back the encoded transaction.
-  const combined = combineBatchSigners(
-    signatures.map((signature) => ({ ...batch, BatchSigners: [signature] })),
-  )
-  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- untyped codec output, validated below
-  const decoded = decode(combined) as unknown as Transaction
-  validateProtocol(decoded)
-  return asBatch(decoded)
-}
-
-/**
- * The ledger index a submission was validated in, when the result has one.
- *
- * @param result - The outer Batch's submission result.
- * @returns The ledger index, or `undefined`.
- */
-function ledgerIndexOf(result: SubmissionResult): number | undefined {
-  if (result.source !== 'xrpld') {
-    return undefined
-  }
-  const ledgerIndex: unknown = Reflect.get(
-    result.response.result,
-    'ledger_index',
-  )
-  return typeof ledgerIndex === 'number' ? ledgerIndex : undefined
-}
-
-/** A Batch that is assembled and autofilled, but not yet signed. */
-interface AssembledBatch {
-  /** The autofilled outer Batch. */
-  readonly batch: BatchTransaction
-
-  /** The inner transaction hashes, index-aligned with the operations. */
-  readonly innerHashes: readonly string[]
-}
-
-/** Everything known about a Batch before it is assembled or handed over. */
-interface PreparedBatch {
-  /** The Batch mode. */
-  readonly mode: BatchMode
-
-  /** The operations, in order. */
-  readonly inners: readonly BatchInner[]
-
-  /**
-   * The custodian references behind each operation's addresses, index-aligned
-   * with `inners`. Used only by a signer that builds the Batch itself.
-   */
-  readonly partyRefs: ReadonlyArray<PartyRefs | undefined>
-
-  /** The accounts, other than the submitter, that must co-sign. */
-  readonly cosigners: readonly Account[]
-
-  /** The submission context; `context.account` is the submitter. */
-  readonly context: SubmissionContext
-}
-
-/** A Batch that has been validated, with its inner results read back. */
-interface SubmittedBatch {
-  /** The outer transaction's result. */
-  readonly result: SubmissionResult
-
-  /** One step per inner transaction, in order. */
-  readonly steps: readonly BatchStep[]
-}
 
 /**
  * Batch: submit several operations as one XRPL transaction (XLS-56).
@@ -265,31 +96,15 @@ export class Batch {
       capture,
       submitter,
     )
-    const { inners } = collected
-    const cosigners = requiredBatchSigners(submitter.address, inners).map(
-      (address) => this.host.resolveAccount(address),
-    )
-    assertSignersCanBatch(submitter, cosigners)
-    const context: SubmissionContext = {
-      account: submitter,
-      ledger: this.host.ledger,
-      idempotencyKey: options?.idempotencyKey ?? uuidV7(),
-    }
-
-    const prepared: PreparedBatch = { mode, ...collected, cosigners, context }
-    const { result, steps } =
-      submitter.signer.submitBatch === undefined
-        ? await this.submitAssembled(prepared)
-        : await this.submitThroughSigner(prepared)
-
-    const outcome = { mode, status: deriveBatchStatus(mode, steps), steps }
-    if (outcome.status === 'failed') {
-      throw new BatchFailedError(outcome, result.txHash)
-    }
-    return withIntent(
-      { ...result, idempotencyKey: context.idempotencyKey },
-      outcome,
-    )
+    return submitCollected(this.host, {
+      mode,
+      collected,
+      context: {
+        account: submitter,
+        ledger: this.host.ledger,
+        idempotencyKey: options?.idempotencyKey ?? uuidV7(),
+      },
+    })
   }
 
   /**
@@ -322,109 +137,5 @@ export class Batch {
     params: BatchRetrieveParams,
   ): Promise<BatchRetrieveResult> {
     return retrieveBatch(this.host, params)
-  }
-
-  /**
-   * Assemble, co-sign and submit the Batch here: the path for a submitter
-   * whose signer signs a transaction the SDK built.
-   *
-   * @param prepared - The mode, inner transactions, co-signers and context.
-   * @returns The outer result and one step per inner transaction.
-   */
-  private async submitAssembled(
-    prepared: PreparedBatch,
-  ): Promise<SubmittedBatch> {
-    const { cosigners, context } = prepared
-    const submitter = context.account
-    const { batch, innerHashes } = await this.assemble(prepared)
-    const signed =
-      cosigners.length === 0 ? batch : await cosign(batch, cosigners)
-    const result = await submitter.signer.submitAndWait(signed, context)
-    const steps = await resolveBatchSteps({
-      ledger: this.host.ledger,
-      batch,
-      hashes: innerHashes,
-      txHash: result.txHash,
-      ledgerIndex: ledgerIndexOf(result),
-    })
-    return { result, steps }
-  }
-
-  /**
-   * Hand the Batch to a signer that builds and submits it itself, then read
-   * what the ledger recorded: that backend picks the inner sequence numbers,
-   * so the inner hashes are not known before the Batch is validated.
-   *
-   * @param prepared - The mode, inner transactions, co-signers and context.
-   * @returns The outer result and one step per inner transaction.
-   * @throws {@link BatchOutcomeUnknownError} if the validated Batch cannot be
-   * read back.
-   * @throws {@link BatchMismatchError} if the Batch on the ledger is not the
-   * one described.
-   */
-  private async submitThroughSigner(
-    prepared: PreparedBatch,
-  ): Promise<SubmittedBatch> {
-    const { mode, inners, partyRefs, cosigners, context } = prepared
-    const submitter = context.account
-    // That backend builds every inner transaction itself, which it cannot do
-    // for a confidential one: those need the account's confidential key.
-    const batch = buildBatch(mode, submitter.address, plainInners(inners))
-    validateProtocol(batch)
-    const result = await submitter.signer.submitBatch?.({
-      batch,
-      cosigners,
-      context,
-      partyRefs,
-    })
-    if (result === undefined) {
-      throw new SignerCapabilityError(
-        `${submitter.address}'s signer cannot submit a Batch.`,
-      )
-    }
-    const landed = await readLandedBatch({
-      ledger: this.host.ledger,
-      txHash: result.txHash,
-    })
-    // The signer reported a hash; make sure the Batch behind it is this one
-    // before its results are presented as the outcome of these operations.
-    assertLandedBatchMatches(batch, landed.batch, result.txHash)
-    const steps = await resolveBatchSteps({
-      ledger: this.host.ledger,
-      batch: landed.batch,
-      hashes: landed.hashes,
-      txHash: result.txHash,
-      ledgerIndex: landed.ledgerIndex,
-    })
-    return { result, steps }
-  }
-
-  /**
-   * Turn the inner transactions into an autofilled Batch. Nothing is signed
-   * here.
-   *
-   * @param prepared - The mode, inner transactions, co-signers and context.
-   * @returns The autofilled Batch and its inner hashes.
-   */
-  private async assemble(prepared: PreparedBatch): Promise<AssembledBatch> {
-    const { mode, inners, cosigners, context } = prepared
-    // Autofill assigns every inner sequence and prices the outer fee, which
-    // must cover one extra signature per co-signer. Co-signatures cover the
-    // result, so nothing may change after this point.
-    const batch = asBatch(
-      await autofillBatch(this.host.ledger, {
-        mode,
-        account: context.account.address,
-        inners,
-        signersCount: cosigners.length,
-      }),
-    )
-    validateProtocol(batch)
-    // Inner hashes are fixed before submission: they are how each inner
-    // transaction is found on the ledger afterwards.
-    const innerHashes = batch.RawTransactions.map((raw) =>
-      hashes.hashSignedTx(raw.RawTransaction),
-    )
-    return { batch, innerHashes }
   }
 }

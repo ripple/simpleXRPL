@@ -338,9 +338,18 @@ The sponsor can also carry an account's base reserve. `account.activate` with
 await client.account.activate({ destination: newAddress, sponsored: true })
 ```
 
+A sponsored write's result says who paid and how, in `result.sponsorship`:
+`{ sponsor, feePaid, reserveCovered, source }`, where `source` is `'pool'` for
+a budget and `'cosigned'` for a co-signature. It is absent on a write with no
+sponsor.
+
 To move an existing object or account onto a sponsor, the new sponsor and the
 owner call `sponsorship.transfer`. `sponsorship.end` ends a sponsorship, from
 either side, and checks first that the owner can carry the reserve itself.
+When it can't, the sponsor can pass `fundShortfall: true` to pay the difference
+and end the sponsorship in one all-or-nothing Batch, so the owner can't spend
+the payment first. The sponsor doesn't get that XRP back, so it is off by
+default; without it, the error states how much the owner is short.
 `account.retrieve` reports an account's sponsor and how its reserve splits, and
 `account.listSponsored` lists the objects someone else sponsors for it. The
 IOU, token, and credential reads give each object's `sponsor` (`null` when
@@ -357,7 +366,16 @@ Each signer handles sponsored writes differently:
 - **Palisade** can't carry a sponsor on its native operations, so a sponsored
   write needs `allowRawSigning`.
 
-A write inside a Batch can't take the `sponsor` option.
+The confidential token operations take the `sponsor` option too. A
+confidential transaction creates nothing, so the sponsor pays its fee only,
+and the fee of any merge or lock the operation runs first.
+
+Inside a Batch the submitter pays every fee, so a batched operation's `sponsor`
+covers only the reserve of what it creates (`fee: true` is refused). A sponsor
+with a budget draws on it; one without a budget signs the Batch, so it must be
+one of the client's accounts. A Batch from a Ripple Custody account takes
+budget-backed sponsors only, and a confidential operation in a Batch takes no
+sponsor.
 
 ## Native operations and the raw-signing fallback
 

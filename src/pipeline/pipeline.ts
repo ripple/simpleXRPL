@@ -11,10 +11,15 @@ import type {
 } from '../domain/index.js'
 import { IntentValidationError, SignerCapabilityError } from '../errors.js'
 import { uuidV7 } from '../ids/index.js'
+import {
+  INNER_SPONSOR_SIGNATURE,
+  sponsorBatchInner,
+} from '../sponsorship/batch-inner.js'
 import { PENDING_SPONSOR_SIGNATURE } from '../sponsorship/cosign.js'
 import { assertBudgetFee, resolveSponsor } from '../sponsorship/resolve.js'
 import type { ResolvedSponsor, SponsorRequest } from '../sponsorship/resolve.js'
 import { SPF_SPONSOR_FEE } from '../sponsorship/rules.js'
+import { summarizeResolved } from '../sponsorship/summary.js'
 
 import { dispatch, isNativePath } from './dispatch.js'
 import type { SubmissionPath } from './dispatch.js'
@@ -91,19 +96,38 @@ export async function submitTransaction(
   request: SubmitRequest,
 ): Promise<SubmissionResult> {
   if (host.capture !== undefined) {
-    // Capture mode (see SubmissionHost.capture): validate as usual, then hand
-    // the built submission to the host instead of signing it.
-    if (request.sponsor !== undefined) {
-      throw new IntentValidationError(
-        'The sponsor option is not supported on a write inside a Batch.',
-      )
-    }
-    validateProtocol(request.transaction)
-    return host.capture(request)
+    // Capture mode (see SubmissionHost.capture): add the sponsor fields an
+    // inner transaction carries, validate as usual, then hand the built
+    // submission to the host instead of signing it.
+    const inner =
+      request.sponsor === undefined
+        ? { transaction: request.transaction, cosigns: false }
+        : await sponsorBatchInner(host, request.account, {
+            transaction: request.transaction,
+            sponsor: request.sponsor,
+          })
+    // The placeholder is valid only once the transaction is marked as inner,
+    // which happens when the Batch is assembled; it is added after this check.
+    validateProtocol(inner.transaction)
+    const transaction = inner.cosigns
+      ? {
+          ...inner.transaction,
+          SponsorSignature: { ...INNER_SPONSOR_SIGNATURE },
+        }
+      : inner.transaction
+    return host.capture({ ...request, transaction, sponsor: undefined })
   }
-  const { account, resolved, context } = await prepareSubmission(host, request)
+  const { account, resolved, context, sponsored } = await prepareSubmission(
+    host,
+    request,
+  )
   const result = await account.signer.submitAndWait(resolved, context)
-  return { ...result, idempotencyKey: context.idempotencyKey }
+  const sponsorship = summarizeResolved(sponsored)
+  return {
+    ...result,
+    idempotencyKey: context.idempotencyKey,
+    ...(sponsorship === undefined ? {} : { sponsorship }),
+  }
 }
 
 /**
@@ -149,6 +173,7 @@ async function prepareSubmission(
   account: Account
   resolved: Transaction
   context: SubmissionContext
+  sponsored?: ResolvedSponsor
 }> {
   const { account } = request
   const { resolved, sponsored } = await resolveTransaction(host, request)
@@ -167,7 +192,7 @@ async function prepareSubmission(
     partyRefs: request.partyRefs,
     sponsorCosigner: sponsored?.cosigner,
   }
-  return { account, resolved, context }
+  return { account, resolved, context, sponsored }
 }
 
 /**

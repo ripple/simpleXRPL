@@ -56,7 +56,6 @@ export type {
   TokenRetrieveResult,
   TokenTransferOptions,
   TokenTransferParams,
-  TokenConfidentialWriteOptions,
   TokenWriteOptions,
 } from './token.types.js'
 export type {

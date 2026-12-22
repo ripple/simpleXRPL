@@ -285,7 +285,7 @@ describe('the Batch builder', () => {
       ).rejects.toThrow(
         new IntentValidationError(
           `xrp.transfer: the \`${option}\` option cannot be set on a batched operation. ` +
-            'Only `from` applies to a single operation; the rest belong to the Batch.',
+            'Only `from` and `sponsor` apply to a single operation; the rest belong to the Batch.',
         ),
       )
       expect(ledger.submitted).toHaveLength(0)

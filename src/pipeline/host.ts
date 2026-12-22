@@ -109,5 +109,5 @@ export interface QueuedConfidentialOperation {
 /** The per-submission options a confidential operation passes on. */
 export type ConfidentialSubmitOptions = Pick<
   SubmitRequest,
-  'fee' | 'dryRun' | 'idempotencyKey'
+  'fee' | 'dryRun' | 'idempotencyKey' | 'sponsor'
 >

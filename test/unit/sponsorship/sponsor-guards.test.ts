@@ -9,40 +9,6 @@ import {
 } from './sponsorship-fixture.js'
 
 describe('refusing sponsored writes that cannot work, before anything is sent', () => {
-  it('refuses the sponsor option on confidential operations', async () => {
-    const { client, wallets, submitted } = await sponsorshipClient()
-    // The confidential options leave `sponsor` out; this checks the guard
-    // behind them.
-    const options = {
-      sponsor: { account: wallets[1].classicAddress },
-    } as never
-    const calls = [
-      async (): Promise<unknown> =>
-        client.token.confidentialTransfer({} as never, options),
-      async (): Promise<unknown> =>
-        client.token.convertToConfidential({} as never, options),
-      async (): Promise<unknown> =>
-        client.token.convertToPublic({} as never, options),
-      async (): Promise<unknown> =>
-        client.token.mergeInbox({} as never, options),
-      async (): Promise<unknown> =>
-        client.token.confidentialClawback({} as never, options),
-      async (): Promise<unknown> =>
-        client.token.enableConfidential({} as never, options),
-      async (): Promise<unknown> =>
-        client.token.issue(
-          { metadata: 'x', allowConfidentialBalance: true },
-          options,
-        ),
-    ]
-    await Promise.all(
-      calls.map(async (call) =>
-        expect(call()).rejects.toThrow(/does not support the `sponsor`/u),
-      ),
-    )
-    expect(submitted).toHaveLength(0)
-  })
-
   it('checks a co-signed write against the budget that still pays its fee', async () => {
     const { client, wallets, submitted } = await sponsorshipClient({
       // lsfSponsorshipRequireSignForFee, and a cap below the 12-drop fee.

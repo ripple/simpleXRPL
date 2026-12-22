@@ -1,5 +1,5 @@
 import { SponsorshipSetFlags } from 'xrpl'
-import type { SponsorshipSet, Transaction } from 'xrpl'
+import type { Batch, SponsorshipSet, Transaction } from 'xrpl'
 
 import { SignerCapabilityError } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
@@ -72,9 +72,23 @@ export function toSponsorshipParams(
   if (tx.Sponsor === undefined) {
     return undefined
   }
+  return sponsorParams(tx.Sponsor, tx.SponsorFlags)
+}
+
+/**
+ * The `sponsorship` parameter of a Custody transaction order.
+ *
+ * @param sponsor - The sponsor's address.
+ * @param flags - The `SponsorFlags` value.
+ * @returns The parameter.
+ */
+export function sponsorParams(
+  sponsor: string,
+  flags: number | undefined,
+): SponsorshipParams {
   return {
-    sponsor: toDestination(tx.Sponsor),
-    flags: collectFlags(tx.SponsorFlags, SPONSOR_FLAGS),
+    sponsor: toDestination(sponsor),
+    flags: collectFlags(flags, SPONSOR_FLAGS),
   }
 }
 
@@ -142,6 +156,31 @@ export function assertNativeOrderSupported(
     guard.assertXrplOperation(
       SPONSORSHIP_MARKER_OPERATION,
       `the sponsorship fields of ${type}`,
+    )
+  }
+}
+
+/**
+ * Assert the Custody version can take sponsored entries in a Batch: the
+ * `sponsorship` parameter came with the budget operations.
+ *
+ * @param guard - The instance's version guard.
+ * @param batch - The outer Batch.
+ * @throws {@link UnsupportedInVersionError} if any entry is sponsored and the
+ * version lacks the parameter.
+ */
+export function assertSponsoredEntriesSupported(
+  guard: VersionGuard,
+  batch: Batch,
+): void {
+  if (
+    batch.RawTransactions.some(
+      (raw) => raw.RawTransaction.Sponsor !== undefined,
+    )
+  ) {
+    guard.assertXrplOperation(
+      SPONSORSHIP_MARKER_OPERATION,
+      'sponsored operations in a Batch',
     )
   }
 }

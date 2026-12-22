@@ -73,6 +73,9 @@ export interface ConfidentialLedger extends LedgerPort {
   /** The co-signer count of each Batch autofilled, in order. */
   readonly batchSignersCounts: Array<number | undefined>
 
+  /** The `Sponsorship` entry a sponsorship lookup returns; none by default. */
+  budget?: Record<string, unknown>
+
   /** Runs after each submission, to move the fake state forward or fail. */
   onSubmit?: (transaction: Transaction) => Promise<void> | void
 
@@ -121,6 +124,12 @@ function ledgerEntry(
   ledger: ConfidentialLedger,
   request: LedgerRequest,
 ): { result: { node: IssuanceState | HoldingState } } {
+  if (request.sponsorship !== undefined) {
+    if (ledger.budget === undefined) {
+      throw entryNotFound()
+    }
+    return { result: { node: ledger.budget as unknown as HoldingState } }
+  }
   if (request.mpt_issuance !== undefined) {
     if (ledger.issuance === undefined) {
       throw entryNotFound()

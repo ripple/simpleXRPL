@@ -29,6 +29,11 @@ import {
   buildSend,
 } from './build.js'
 import { signerHoldsKey } from './guards.js'
+import {
+  extraStepSponsor,
+  refuseSponsorInBatch,
+  resolveConfidentialSponsor,
+} from './sponsor.js'
 
 /** What became of a confidential operation handed to {@link submitConfidential}. */
 export interface ConfidentialOutcome {
@@ -155,8 +160,14 @@ async function submitThroughSigner(
   queued: QueuedConfidentialOperation,
 ): Promise<ConfidentialOutcome> {
   const { account, operation, options } = queued
+  if (account.signer.submitConfidential === undefined) {
+    throw new SignerCapabilityError(
+      `${account.address}'s signer cannot carry out confidential operations.`,
+    )
+  }
+  const sponsor = await resolveConfidentialSponsor(host, queued)
   const idempotencyKey = options?.idempotencyKey ?? uuidV7()
-  const submission = await account.signer.submitConfidential?.({
+  const submission = await account.signer.submitConfidential({
     operation,
     context: {
       account,
@@ -165,14 +176,14 @@ async function submitThroughSigner(
       dryRun: options?.dryRun,
       idempotencyKey,
     },
+    ...(sponsor === undefined ? {} : { sponsorship: sponsor.sponsorship }),
   })
-  if (submission === undefined) {
-    throw new SignerCapabilityError(
-      `${account.address}'s signer cannot carry out confidential operations.`,
-    )
-  }
   return {
-    result: { ...submission.result, idempotencyKey },
+    result: {
+      ...submission.result,
+      idempotencyKey,
+      ...(sponsor === undefined ? {} : { sponsorship: sponsor.summary }),
+    },
     transaction: submission.transaction,
   }
 }
@@ -195,6 +206,7 @@ export async function submitConfidential(
 ): Promise<ConfidentialOutcome> {
   const custodial = signerHoldsKey(queued.account)
   if (host.captureConfidential !== undefined) {
+    refuseSponsorInBatch(queued.options?.sponsor, queued.operation)
     if (custodial) {
       throw new SignerCapabilityError(
         'A confidential token operation cannot go in a Batch for ' +
@@ -223,7 +235,8 @@ export async function submitConfidential(
 /**
  * The options a confidential operation passes on to its submission. `fee` and
  * `dryRun` go through so the signer refuses the ones it cannot honour, as it
- * does for any other write, instead of the operation dropping them.
+ * does for any other write, instead of the operation dropping them; `sponsor`
+ * has another account pay the fee.
  *
  * @param options - The caller's per-call options.
  * @returns The options to submit with.
@@ -235,6 +248,7 @@ export function submitOptions(
     fee: options?.fee,
     dryRun: options?.dryRun,
     idempotencyKey: options?.idempotencyKey,
+    sponsor: options?.sponsor,
   }
 }
 
@@ -242,7 +256,8 @@ export function submitOptions(
  * The options for a step an operation runs besides its own transaction: a
  * merge or lock ahead of it, or the key registration after an issuance. The
  * step is a submission of its own, so it takes the caller's `fee` and
- * `dryRun` and not the idempotency key, which names the operation itself.
+ * `dryRun` and not the idempotency key, which names the operation itself. A
+ * sponsor that pays the operation's fee pays the step's too.
  *
  * @param options - The caller's per-call options.
  * @returns The options to submit the extra step with.
@@ -250,5 +265,9 @@ export function submitOptions(
 export function extraStepOptions(
   options: ConfidentialSubmitOptions | undefined,
 ): ConfidentialSubmitOptions {
-  return { fee: options?.fee, dryRun: options?.dryRun }
+  return {
+    fee: options?.fee,
+    dryRun: options?.dryRun,
+    sponsor: extraStepSponsor(options?.sponsor),
+  }
 }

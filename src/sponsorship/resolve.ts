@@ -50,7 +50,7 @@ export interface ResolvedSponsor {
 }
 
 /** What a sponsored write asks of its sponsor. */
-interface SponsorNeeds {
+export interface SponsorNeeds {
   /** The sponsor's address. */
   readonly sponsor: string
   /** Whether the sponsor pays the fee. */
@@ -183,7 +183,7 @@ export async function resolveSponsor(
  * @returns The sponsor and what it pays for.
  * @throws {@link IntentValidationError} if the option is invalid.
  */
-function readNeeds(
+export function readNeeds(
   host: SubmissionHost,
   account: Account,
   request: { transaction: Transaction; sponsor: SponsorOption },
@@ -218,7 +218,7 @@ function readNeeds(
  * @param needs - What the sponsor pays.
  * @returns The flags.
  */
-function sponsorFlags(needs: SponsorNeeds): number {
+export function sponsorFlags(needs: SponsorNeeds): number {
   const fee = needs.fee ? SPF_SPONSOR_FEE : 0
   const reserve = needs.reserve ? SPF_SPONSOR_RESERVE : 0
   return fee + reserve
@@ -233,7 +233,7 @@ function sponsorFlags(needs: SponsorNeeds): number {
  * @param always - Whether the protocol always needs the signature.
  * @returns `true` when the sponsor must co-sign.
  */
-function needsCosign(
+export function needsCosign(
   budget: LedgerEntry.Sponsorship | undefined,
   needs: SponsorNeeds,
   always: boolean,
@@ -255,7 +255,7 @@ function needsCosign(
  * @param type - The transactor, for the error.
  * @throws {@link IntentValidationError} if the budget lacks either.
  */
-function assertBudgetCovers(
+export function assertBudgetCovers(
   budget: LedgerEntry.Sponsorship,
   needs: SponsorNeeds,
   type: string,
@@ -356,7 +356,7 @@ export function cosignerFor(
  * @returns The account.
  * @throws {@link SignerCapabilityError} if the client does not hold it.
  */
-function registeredAccount(
+export function registeredAccount(
   host: SubmissionHost,
   address: string,
   why: string,

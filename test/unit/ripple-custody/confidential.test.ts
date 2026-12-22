@@ -453,6 +453,24 @@ describe('RippleCustody.submitConfidential', () => {
     expect(result.txHash).toBe(HASH)
   })
 
+  it('names a sponsor in the order, for Custody to add to the transaction', async () => {
+    const { custody, recorded, request } = await makeHarness()
+
+    await custody.submitConfidential({
+      ...request({ ...BASE, operation: 'mergeInbox' }),
+      sponsorship: { sponsor: OTHER, flags: 1 },
+    })
+
+    expect(payloadOf(recorded.intents[0])).toMatchObject({
+      parameters: {
+        sponsorship: {
+          sponsor: { type: 'Address', address: OTHER },
+          flags: ['spfSponsorFee'],
+        },
+      },
+    })
+  })
+
   it('describes the operation for an approver', async () => {
     const { custody, recorded, request } = await makeHarness()
 

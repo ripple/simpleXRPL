@@ -73,7 +73,22 @@ export async function sponsorshipClient(options?: {
   const ledger: LedgerPort = {
     async autofill(tx, signersCount) {
       autofilled.push({ tx, signersCount })
-      return { ...tx, Sequence: 1, Fee: '12', LastLedgerSequence: 100 }
+      const filled = { ...tx, Sequence: 1, Fee: '12', LastLedgerSequence: 100 }
+      if (filled.TransactionType !== 'Batch') {
+        return filled
+      }
+      // Like xrpld: inner sequences after the outer's, no fee, no key.
+      return {
+        ...filled,
+        RawTransactions: filled.RawTransactions.map((raw, index) => ({
+          RawTransaction: {
+            ...raw.RawTransaction,
+            Sequence: index + 2,
+            Fee: '0',
+            SigningPubKey: '',
+          },
+        })),
+      }
     },
     submit: async (): Promise<SubmitResponse> =>
       ({ result: {} }) as unknown as SubmitResponse,

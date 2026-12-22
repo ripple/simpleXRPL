@@ -563,7 +563,7 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         feeBudget: '1',
         // Custody sets its own fee, well above the network minimum.
         maxFeeDrops: '1000',
-        reserveCount: 1,
+        reserveCount: 2,
       })
       const funded = await budgetWhen((data) => data !== undefined)
       expect(funded).toMatchObject({
@@ -571,7 +571,7 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         sponsee: SPONSEE,
         feeBudget: '1',
         maxFeeDrops: '1000',
-        reserveCount: 1,
+        reserveCount: 2,
         requireSignForFee: false,
         requireSignForReserve: false,
       })
@@ -600,6 +600,12 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         SponsorFlags: 1,
       })
       expect(onLedger.tx_json.SponsorSignature).toBeUndefined()
+      expect(result.sponsorship).toStrictEqual({
+        sponsor: SPONSOR,
+        feePaid: true,
+        reserveCovered: false,
+        source: 'pool',
+      })
       const fee = BigInt(onLedger.tx_json.Fee as string)
       const drawn = await budgetWhen((data) => data?.feeBudget !== '1')
       expect(BigInt(xrpToDrops(drawn?.feeBudget as string))).toBe(
@@ -659,12 +665,62 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         const sponsor = await client.account.retrieve({ account: SPONSOR })
         expect(sponsor.data.sponsoringOwnerCount).toBeGreaterThanOrEqual(1)
 
-        // The budget's one reserve allowance is spent.
-        const spent = await budgetWhen((data) => data?.reserveCount === 0)
-        expect(spent?.reserveCount).toBe(0)
+        // One of the budget's two reserve allowances is spent.
+        const spent = await budgetWhen((data) => data?.reserveCount === 1)
+        expect(spent?.reserveCount).toBe(1)
       } finally {
         await client.token.destroy({ mptIssuanceId }, { from: SPONSEE })
       }
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
+    'draws a batched operation’s reserve from the budget',
+    async () => {
+      const issued = await client.token.issue({
+        metadata: {
+          ticker: 'SPB',
+          name: 'Sponsored Batch Test',
+          icon: 'https://example.org/icon.png',
+          asset_class: 'other',
+          issuer_name: 'Example Co.',
+        },
+      })
+      const { mptIssuanceId } = issued.intent
+      const result = await client.batch.submit(
+        'allOrNothing',
+        (op) => [
+          op.token.authorize(
+            { mptIssuanceId },
+            { sponsor: { account: SPONSOR } },
+          ),
+          op.account.set({ defaultRipple: true }),
+        ],
+        { from: SPONSEE },
+      )
+      expect(result.intent.status).toBe('success')
+      const { result: onLedger } = await ledger.request({
+        command: 'tx',
+        transaction: result.txHash as string,
+      })
+      const inner = (
+        onLedger.tx_json as unknown as {
+          RawTransactions: Array<{ RawTransaction: Record<string, unknown> }>
+        }
+      ).RawTransactions[0].RawTransaction
+      expect(inner).toMatchObject({
+        TransactionType: 'MPTokenAuthorize',
+        Sponsor: SPONSOR,
+        // Inside a Batch only the reserve can be sponsored.
+        SponsorFlags: 2,
+      })
+      expect(inner.SponsorSignature).toBeUndefined()
+      const holding = await client.token.list({ account: SPONSEE })
+      expect(
+        holding.data.find((token) => token.mptIssuanceId === mptIssuanceId)
+          ?.sponsor,
+      ).toBe(SPONSOR)
     },
     LIVE_TIMEOUT_MS,
   )

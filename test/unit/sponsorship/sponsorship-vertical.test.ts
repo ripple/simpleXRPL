@@ -1,10 +1,18 @@
-import { SponsorshipSetFlags, SponsorshipTransferFlags, Wallet } from 'xrpl'
+import {
+  BatchFlags,
+  GlobalFlags,
+  SponsorshipSetFlags,
+  SponsorshipTransferFlags,
+  Wallet,
+} from 'xrpl'
 
 import {
   IntentValidationError,
   SignerCapabilityError,
 } from '../../../src/index.js'
-import type { LedgerRequest } from '../../../src/index.js'
+import type { Account, LedgerRequest } from '../../../src/index.js'
+import type { SubmissionHost } from '../../../src/pipeline/index.js'
+import { buildEnd, endFunded } from '../../../src/verticals/sponsorship.end.js'
 
 import {
   budgetEntry,
@@ -321,9 +329,114 @@ describe('Sponsorship.transfer and end', () => {
         })(request),
     })
     await expect(fixture.client.sponsorship.end({ sponsee })).rejects.toThrow(
-      /holds 0.000001 XRP but would need 1 XRP.*send it 0.999999 XRP/u,
+      /holds 0.000001 XRP but would need 1 XRP to carry this reserve itself\. Send it 0.999999 XRP first, or pass `fundShortfall: true`.*not returned/u,
     )
     expect(fixture.submitted).toHaveLength(0)
+  })
+
+  it('end pays the shortfall and ends in one Batch when asked', async () => {
+    const sponsee = Wallet.generate().classicAddress
+    const fixture = await sponsorshipClient({
+      handler(request): LedgerAnswer {
+        if (request.command === 'tx') {
+          return {
+            result: {
+              validated: true,
+              meta: { TransactionResult: 'tesSUCCESS' },
+            },
+          }
+        }
+        return answering({
+          accountRoot: {
+            LedgerEntryType: 'AccountRoot',
+            Sponsor: fixture.wallets[0].classicAddress,
+          },
+          accountInfo: {
+            Account: sponsee,
+            Balance: '1',
+            Sequence: 1,
+            OwnerCount: 0,
+            Sponsor: fixture.wallets[0].classicAddress,
+          },
+        })(request)
+      },
+    })
+    const sponsor = fixture.wallets[0].classicAddress
+
+    const result = await fixture.client.sponsorship.end({
+      sponsee,
+      fundShortfall: true,
+    })
+
+    expect(fixture.submitted).toHaveLength(1)
+    const [batch] = fixture.submitted
+    expect(batch).toMatchObject({
+      TransactionType: 'Batch',
+      Account: sponsor,
+      Flags: BatchFlags.tfAllOrNothing,
+    })
+    expect(batch.BatchSigners).toBeUndefined()
+    const inners = (
+      batch.RawTransactions as Array<{
+        RawTransaction: Record<string, unknown>
+      }>
+    ).map((raw) => raw.RawTransaction)
+    expect(inners[0]).toMatchObject({
+      TransactionType: 'Payment',
+      Account: sponsor,
+      Destination: sponsee,
+      Amount: '999999',
+    })
+    expect(inners[1]).toMatchObject({
+      TransactionType: 'SponsorshipTransfer',
+      Account: sponsor,
+      Sponsee: sponsee,
+      Flags:
+        SponsorshipTransferFlags.tfSponsorshipEnd + GlobalFlags.tfInnerBatchTxn,
+    })
+    expect(result.intent).toStrictEqual({
+      objectID: undefined,
+      sponsee,
+      funded: '0.999999',
+    })
+  })
+
+  it('end with fundShortfall sends nothing extra when the owner can carry the reserve', async () => {
+    const sponsee = Wallet.generate().classicAddress
+    const fixture = await sponsorshipClient({
+      handler: (request): LedgerAnswer =>
+        answering({
+          accountRoot: {
+            LedgerEntryType: 'AccountRoot',
+            Sponsor: fixture.wallets[0].classicAddress,
+          },
+          accountInfo: {
+            Account: sponsee,
+            Balance: '5000000',
+            Sequence: 1,
+            OwnerCount: 0,
+            Sponsor: fixture.wallets[0].classicAddress,
+          },
+        })(request),
+    })
+
+    const result = await fixture.client.sponsorship.end({
+      sponsee,
+      fundShortfall: true,
+    })
+
+    expect(fixture.submitted).toHaveLength(1)
+    expect(fixture.submitted[0].TransactionType).toBe('SponsorshipTransfer')
+    expect(result.intent.funded).toBeUndefined()
+  })
+
+  it('end refuses fundShortfall from the sponsee', async () => {
+    const { client, submitted } = await sponsorshipClient()
+
+    await expect(
+      client.sponsorship.end({ fundShortfall: true }),
+    ).rejects.toThrow(/`fundShortfall` is for a sponsor/u)
+    expect(submitted).toHaveLength(0)
   })
 
   it('end refuses what the caller does not sponsor', async () => {
@@ -338,5 +451,34 @@ describe('Sponsorship.transfer and end', () => {
     await expect(
       client.sponsorship.end({ sponsee: Wallet.generate().classicAddress }),
     ).rejects.toThrow(/is not sponsored by/u)
+  })
+})
+
+describe('funding a shortfall from a custodian account', () => {
+  it('is refused before anything is sent: its Batch cannot carry the end', async () => {
+    const sponsee = Wallet.generate().classicAddress
+    const address = Wallet.generate().classicAddress
+    const account = {
+      address,
+      signer: { kind: 'ripple-custody' },
+    } as unknown as Account
+    const host = {} as unknown as SubmissionHost
+
+    await expect(
+      endFunded(host, {
+        account,
+        transaction: buildEnd(address, { sponsee }),
+        intent: { objectID: undefined, sponsee },
+        shortfall: { held: '0.5', needed: '1', drops: '500000' },
+        options: {},
+      }),
+    ).rejects.toThrow(
+      new SignerCapabilityError(
+        `\`fundShortfall\` sends ${sponsee} 0.5 XRP and ends the sponsorship ` +
+          'in one Batch, which a Batch from a ripple-custody account cannot ' +
+          'carry (it has no Batch operation for SponsorshipTransfer). Send ' +
+          `${sponsee} 0.5 XRP, then end the sponsorship.`,
+      ),
+    )
   })
 })
