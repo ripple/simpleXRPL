@@ -471,6 +471,50 @@ describe('RippleCustody.submitConfidential', () => {
     })
   })
 
+  it('refuses a sponsor on a release without sponsorship, before proposing', async () => {
+    // The confidential release, with its sponsorship operations taken out.
+    const spec = structuredClone(CONFIDENTIAL_SPEC) as {
+      components: {
+        schemas: Record<
+          string,
+          { discriminator?: { mapping?: Record<string, string> } }
+        >
+      }
+    }
+    const mapping =
+      spec.components.schemas.Core_XrplOperation.discriminator?.mapping ?? {}
+    delete mapping.SponsorshipSetAsSponsor
+    delete mapping.SponsorshipSetAsSponsee
+    const { custody, recorded, request } = await makeHarness({ spec })
+
+    await expect(
+      custody.submitConfidential({
+        ...request({ ...BASE, operation: 'mergeInbox' }),
+        sponsorship: { sponsor: OTHER, flags: 1 },
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedInVersionError)
+    expect(recorded.intents).toHaveLength(0)
+    expect(recorded.dryRuns).toHaveLength(0)
+  })
+
+  it('names the sponsor in the dry-run order too', async () => {
+    const { custody, recorded, request } = await makeHarness(
+      {},
+      { defaultDryRun: true },
+    )
+
+    await custody.submitConfidential({
+      ...request({ ...BASE, operation: 'mergeInbox' }),
+      sponsorship: { sponsor: OTHER, flags: 1 },
+    })
+
+    expect(recorded.dryRuns).toHaveLength(1)
+    expect(JSON.stringify(recorded.dryRuns[0])).toContain('"spfSponsorFee"')
+    expect(payloadOf(recorded.intents[0])).toMatchObject({
+      parameters: { sponsorship: { flags: ['spfSponsorFee'] } },
+    })
+  })
+
   it('describes the operation for an approver', async () => {
     const { custody, recorded, request } = await makeHarness()
 

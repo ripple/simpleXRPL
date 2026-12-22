@@ -716,11 +716,12 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         SponsorFlags: 2,
       })
       expect(inner.SponsorSignature).toBeUndefined()
-      const holding = await client.token.list({ account: SPONSEE })
-      expect(
-        holding.data.find((token) => token.mptIssuanceId === mptIssuanceId)
-          ?.sponsor,
-      ).toBe(SPONSOR)
+      const { result: holding } = await ledger.request({
+        command: 'ledger_entry',
+        mptoken: { mpt_issuance_id: mptIssuanceId, account: SPONSEE },
+        ledger_index: 'validated',
+      })
+      expect(Reflect.get(holding.node, 'Sponsor')).toBe(SPONSOR)
     },
     LIVE_TIMEOUT_MS,
   )

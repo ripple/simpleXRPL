@@ -1,3 +1,4 @@
+import { secp256k1 } from '@noble/curves/secp256k1'
 import {
   BatchFlags,
   GlobalFlags,
@@ -7,10 +8,18 @@ import {
 } from 'xrpl'
 
 import {
+  BatchFailedError,
+  ExternalSigner,
   IntentValidationError,
   SignerCapabilityError,
 } from '../../../src/index.js'
-import type { Account, LedgerRequest } from '../../../src/index.js'
+import type {
+  Account,
+  Custodian,
+  EcdsaSignature,
+  ExternalSignerPort,
+  LedgerRequest,
+} from '../../../src/index.js'
 import type { SubmissionHost } from '../../../src/pipeline/index.js'
 import { buildEnd, endFunded } from '../../../src/verticals/sponsorship.end.js'
 
@@ -19,7 +28,11 @@ import {
   sponsorshipClient,
   withBudget,
 } from './sponsorship-fixture.js'
-import type { LedgerAnswer, RequestHandler } from './sponsorship-fixture.js'
+import type {
+  LedgerAnswer,
+  RequestHandler,
+  SponsorshipFixture,
+} from './sponsorship-fixture.js'
 
 const OBJECT_ID = 'CD'.repeat(32)
 
@@ -482,3 +495,166 @@ describe('funding a shortfall from a custodian account', () => {
     )
   })
 })
+
+describe('Sponsorship.end with fundShortfall', () => {
+  /**
+   * A client whose first account sponsors `owner`, which is short of its
+   * reserve: its account, or (with `objectID`) an MPToken it owns.
+   *
+   * @param options - What to answer.
+   * @param options.owner - The sponsored account.
+   * @param options.objectID - The sponsored entry, if not the account.
+   * @param options.innerResult - Each inner transaction's result.
+   * @param options.extraSigners - Other signers to hold.
+   * @returns The fixture.
+   */
+  async function shortWorld(options: {
+    owner: string
+    objectID?: string
+    innerResult?: string
+    extraSigners?: readonly Custodian[]
+  }): Promise<SponsorshipFixture> {
+    // Set once the fixture's wallets exist; read only when a request comes.
+    const ref = { sponsor: '' }
+    const sponsor = (): string => ref.sponsor
+    const ofEntry = options.objectID !== undefined
+    const fixture: SponsorshipFixture = await sponsorshipClient({
+      extraSigners: options.extraSigners,
+      handler(request): LedgerAnswer {
+        if (request.command === 'tx') {
+          return {
+            result: {
+              validated: true,
+              meta: { TransactionResult: options.innerResult ?? 'tesSUCCESS' },
+            },
+          }
+        }
+        return answering({
+          accountRoot: { LedgerEntryType: 'AccountRoot', Sponsor: sponsor() },
+          entry: {
+            LedgerEntryType: 'MPToken',
+            Account: options.owner,
+            Sponsor: sponsor(),
+          },
+          accountInfo: {
+            Account: options.owner,
+            Balance: ofEntry ? '1000000' : '1',
+            Sequence: 1,
+            OwnerCount: ofEntry ? 1 : 0,
+            ...(ofEntry ? {} : { Sponsor: sponsor() }),
+          },
+        })(request)
+      },
+    })
+    ref.sponsor =
+      options.extraSigners?.[0]?.primary.address ??
+      fixture.wallets[0].classicAddress
+    return fixture
+  }
+
+  /**
+   * The inner transactions of the Batch a fixture submitted last.
+   *
+   * @param fixture - The fixture.
+   * @returns The inner transactions.
+   */
+  function innersOf(
+    fixture: SponsorshipFixture,
+  ): Array<Record<string, unknown>> {
+    const batch = fixture.submitted.at(-1) as {
+      RawTransactions: Array<{ RawTransaction: Record<string, unknown> }>
+    }
+    return batch.RawTransactions.map((raw) => raw.RawTransaction)
+  }
+
+  it('pays an entry’s owner reserve, not a base reserve', async () => {
+    const owner = Wallet.generate().classicAddress
+    const fixture = await shortWorld({ owner, objectID: OBJECT_ID })
+
+    const result = await fixture.client.sponsorship.end({
+      sponsee: owner,
+      objectID: OBJECT_ID,
+      fundShortfall: true,
+    })
+
+    // Holds 1, carries 1 + 0.2 already, needs 0.2 more: short 0.4.
+    const [payment, end] = innersOf(fixture)
+    expect(payment).toMatchObject({ Destination: owner, Amount: '400000' })
+    expect(end).toMatchObject({ ObjectID: OBJECT_ID, Sponsee: owner })
+    expect(result.intent.funded).toBe('0.4')
+  })
+
+  it('throws BatchFailedError when the Batch lands but does not apply', async () => {
+    const owner = Wallet.generate().classicAddress
+    const fixture = await shortWorld({
+      owner,
+      innerResult: 'tecNO_PERMISSION',
+    })
+
+    await expect(
+      fixture.client.sponsorship.end({ sponsee: owner, fundShortfall: true }),
+    ).rejects.toBeInstanceOf(BatchFailedError)
+  })
+
+  it('passes its options to the Batch: a local signer refuses a fee override', async () => {
+    const owner = Wallet.generate().classicAddress
+    const fixture = await shortWorld({ owner })
+
+    await expect(
+      fixture.client.sponsorship.end(
+        { sponsee: owner, fundShortfall: true },
+        { fee: { maxFeeDrops: '100' } },
+      ),
+    ).rejects.toBeInstanceOf(SignerCapabilityError)
+    expect(fixture.submitted).toHaveLength(0)
+  })
+
+  it('keeps the idempotency key on the result', async () => {
+    const owner = Wallet.generate().classicAddress
+    const fixture = await shortWorld({ owner })
+
+    const result = await fixture.client.sponsorship.end(
+      { sponsee: owner, fundShortfall: true },
+      { idempotencyKey: 'end-1' },
+    )
+
+    expect(result.idempotencyKey).toBe('end-1')
+  })
+
+  it('works for a sponsor on an external (KMS/HSM) signer', async () => {
+    const owner = Wallet.generate().classicAddress
+    const external = await ExternalSigner.create({ signer: secp256k1Port() })
+    const fixture = await shortWorld({ owner, extraSigners: [external] })
+
+    const result = await fixture.client.sponsorship.end(
+      { sponsee: owner, fundShortfall: true },
+      { from: external.primary.address },
+    )
+
+    expect(fixture.submitted.at(-1)).toMatchObject({
+      TransactionType: 'Batch',
+      Account: external.primary.address,
+    })
+    expect(result.intent.funded).toBe('0.999999')
+  })
+})
+
+/**
+ * An external signer over a fresh in-process secp256k1 key.
+ *
+ * @returns The port.
+ */
+function secp256k1Port(): ExternalSignerPort {
+  const privateKey = secp256k1.utils.randomPrivateKey()
+  const publicKeyHex = Buffer.from(secp256k1.getPublicKey(privateKey, true))
+    .toString('hex')
+    .toUpperCase()
+  return {
+    algorithm: 'secp256k1',
+    publicKey: async (): Promise<string> => publicKeyHex,
+    async signDigest(digest: Uint8Array): Promise<EcdsaSignature> {
+      const signature = secp256k1.sign(digest, privateKey)
+      return { r: signature.r, s: signature.s }
+    },
+  }
+}

@@ -5,10 +5,24 @@ import {
   failureOf,
   setConfidentialBalance,
 } from './confidential-fixture.js'
-import type { ConfidentialWorld } from './confidential-fixture.js'
+import type {
+  ConfidentialWorld,
+  IssuanceState,
+} from './confidential-fixture.js'
 
 /** `SponsorFlags.spfSponsorFee`. */
 const SPF_SPONSOR_FEE = 0x1
+
+/** `SponsorFlags.spfSponsorReserve`. */
+const SPF_SPONSOR_RESERVE = 0x2
+
+const METADATA = {
+  ticker: 'CONF',
+  name: 'Confidential Test Token',
+  icon: 'https://example.org/icon.png',
+  asset_class: 'other',
+  issuer_name: 'Example Co.',
+} as const
 
 /**
  * A world where alice has funds to spend and more waiting in her inbox, and
@@ -129,5 +143,96 @@ describe('a sponsor on a confidential operation', () => {
       /can only have its fee sponsored, and inside a Batch/u,
     )
     expect(world.ledger.submitted).toHaveLength(0)
+  })
+})
+
+describe('a sponsor on the steps a confidential operation runs', () => {
+  /** A budget that pays fees and holds reserves. */
+  const BUDGET = {
+    LedgerEntryType: 'Sponsorship',
+    Flags: 0,
+    FeeAmount: '1000000',
+    RemainingOwnerCount: 5,
+  }
+
+  /**
+   * The sponsor fields of each submitted transaction, in order.
+   *
+   * @param world - The world.
+   * @returns `[type, Sponsor, SponsorFlags]` per transaction.
+   */
+  function sponsorsOf(world: ConfidentialWorld): unknown[] {
+    return world.ledger.submitted.map((tx) => [
+      tx.TransactionType,
+      tx.Sponsor,
+      tx.SponsorFlags,
+    ])
+  }
+
+  it('sponsors the lock a clawback runs first', async () => {
+    const world = await sponsoredWorld()
+
+    await world.client.token.confidentialClawback(
+      { mptIssuanceId: world.mptIssuanceId, holder: world.alice },
+      { sponsor: { account: world.bob } },
+    )
+
+    expect(sponsorsOf(world)).toStrictEqual([
+      ['MPTokenIssuanceSet', world.bob, SPF_SPONSOR_FEE],
+      ['ConfidentialMPTClawback', world.bob, SPF_SPONSOR_FEE],
+    ])
+  })
+
+  it('sponsors an issuance and the key registration after it', async () => {
+    const world = await confidentialWorld()
+    world.ledger.budget = BUDGET
+
+    const result = await world.client.token.issue(
+      { metadata: METADATA, allowConfidentialBalance: true },
+      { sponsor: { account: world.bob } },
+    )
+
+    expect(sponsorsOf(world)).toStrictEqual([
+      // Creating the issuance: fee and reserve.
+      [
+        'MPTokenIssuanceCreate',
+        world.bob,
+        SPF_SPONSOR_FEE + SPF_SPONSOR_RESERVE,
+      ],
+      // Registering its keys creates nothing: fee only.
+      ['MPTokenIssuanceSet', world.bob, SPF_SPONSOR_FEE],
+    ])
+    expect(result.sponsorship?.reserveCovered).toBe(true)
+  })
+
+  it('leaves the key registration unsponsored when the sponsor pays no fee', async () => {
+    const world = await confidentialWorld()
+    world.ledger.budget = BUDGET
+
+    await world.client.token.issue(
+      { metadata: METADATA, allowConfidentialBalance: true },
+      { sponsor: { account: world.bob, fee: false } },
+    )
+
+    expect(sponsorsOf(world)).toStrictEqual([
+      ['MPTokenIssuanceCreate', world.bob, SPF_SPONSOR_RESERVE],
+      ['MPTokenIssuanceSet', undefined, undefined],
+    ])
+  })
+
+  it('sponsors the key registration of enableConfidential', async () => {
+    const world = await confidentialWorld()
+    world.ledger.budget = BUDGET
+    delete (world.ledger.issuance as IssuanceState).IssuerEncryptionKey
+
+    const result = await world.client.token.enableConfidential(
+      { mptIssuanceId: world.mptIssuanceId },
+      { sponsor: { account: world.bob } },
+    )
+
+    expect(sponsorsOf(world)).toStrictEqual([
+      ['MPTokenIssuanceSet', world.bob, SPF_SPONSOR_FEE],
+    ])
+    expect(result.sponsorship?.source).toBe('pool')
   })
 })

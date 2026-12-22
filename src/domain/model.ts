@@ -359,6 +359,12 @@ export interface SubmissionHandle {
 
   /** Cancel the pending intent where the backend supports it. */
   readonly cancel?: () => Promise<void>
+
+  /**
+   * How a sponsored write is paid for; absent when it named no sponsor. The
+   * results `poll` and `wait` return carry it too.
+   */
+  readonly sponsorship?: SponsorshipSummary
 }
 
 /**

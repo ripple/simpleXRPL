@@ -16,16 +16,18 @@ import { uuidV7 } from '../ids/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { withIntent } from '../pipeline/index.js'
 import { validateProtocol } from '../pipeline/pipeline.js'
+import { assertBudgetsCoverBatch } from '../sponsorship/batch-inner.js'
 
 import {
   assertOperationCount,
   autofillBatch,
   buildBatch,
+  isConfidentialInner,
   plainInners,
   requiredBatchSigners,
   toInnerTransaction,
 } from './assemble.js'
-import type { BatchInner } from './assemble.js'
+import type { BatchInner, InnerTransaction } from './assemble.js'
 import type { CollectedInners } from './collect.js'
 import {
   assertLandedBatchMatches,
@@ -317,6 +319,12 @@ export async function submitCollected(
 ): Promise<SubmissionResult<BatchOutcome>> {
   const { mode, collected, context } = batch
   const submitter = context.account
+  await assertBudgetsCoverBatch(
+    host,
+    collected.inners.filter(
+      (inner): inner is InnerTransaction => !isConfidentialInner(inner),
+    ),
+  )
   const cosigners = requiredBatchSigners(
     submitter.address,
     collected.inners,

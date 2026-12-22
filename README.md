@@ -341,7 +341,8 @@ await client.account.activate({ destination: newAddress, sponsored: true })
 A sponsored write's result says who paid and how, in `result.sponsorship`:
 `{ sponsor, feePaid, reserveCovered, source }`, where `source` is `'pool'` for
 a budget and `'cosigned'` for a co-signature. It is absent on a write with no
-sponsor.
+sponsor, and on a Batch's result. An asynchronous submission's handle carries
+it too.
 
 To move an existing object or account onto a sponsor, the new sponsor and the
 owner call `sponsorship.transfer`. `sponsorship.end` ends a sponsorship, from
@@ -373,7 +374,8 @@ and the fee of any merge or lock the operation runs first.
 Inside a Batch the submitter pays every fee, so a batched operation's `sponsor`
 covers only the reserve of what it creates (`fee: true` is refused). A sponsor
 with a budget draws on it; one without a budget signs the Batch, so it must be
-one of the client's accounts. A Batch from a Ripple Custody account takes
+one of the client's accounts. The SDK checks that each budget covers all the
+operations that draw on it. A Batch from a Ripple Custody account takes
 budget-backed sponsors only, and a confidential operation in a Batch takes no
 sponsor.
 

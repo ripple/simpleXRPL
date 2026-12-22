@@ -14,6 +14,7 @@ import {
   sponsorFlags,
 } from './resolve.js'
 import type { SponsorRequest } from './resolve.js'
+import { SPF_SPONSOR_RESERVE } from './rules.js'
 
 /**
  * What an inner transaction of a Batch carries in `SponsorSignature` when its
@@ -149,4 +150,51 @@ async function assertReserveOnly(
         '`sponsor` option.',
     )
   }
+}
+
+/**
+ * Check that each budget a Batch draws on holds a reserve for every
+ * operation that draws on it. Each operation was checked on its own when it
+ * was queued; this catches several that together ask for more than is left.
+ *
+ * @param host - The client.
+ * @param inners - The Batch's plain inner transactions.
+ * @throws {@link IntentValidationError} if a budget falls short.
+ */
+export async function assertBudgetsCoverBatch(
+  host: SubmissionHost,
+  inners: readonly Transaction[],
+): Promise<void> {
+  const draws = new Map<
+    string,
+    { sponsor: string; sponsee: string; count: number }
+  >()
+  for (const inner of inners) {
+    // eslint-disable-next-line no-bitwise -- SponsorFlags is a bitmask.
+    const reserve = ((inner.SponsorFlags ?? 0) & SPF_SPONSOR_RESERVE) !== 0
+    if (inner.Sponsor !== undefined && reserve) {
+      const key = `${inner.Sponsor}:${inner.Account}`
+      const draw = draws.get(key) ?? {
+        sponsor: inner.Sponsor,
+        sponsee: inner.Account,
+        count: 0,
+      }
+      draws.set(key, { ...draw, count: draw.count + 1 })
+    }
+  }
+  const several = Array.from(draws.values()).filter((draw) => draw.count > 1)
+  await Promise.all(
+    several.map(async ({ sponsor, sponsee, count }) => {
+      const budget = await readBudget(host, sponsor, sponsee)
+      const left = budget?.RemainingOwnerCount ?? 0
+      if (budget !== undefined && left < count) {
+        throw new IntentValidationError(
+          `This Batch draws ${count} reserves from the sponsorship budget ` +
+            `${sponsor} → ${sponsee}, which has ${left} left. Add to it with ` +
+            '`sponsorship.update({ reserveCountDelta })`, or sponsor fewer ' +
+            'operations.',
+        )
+      }
+    }),
+  )
 }

@@ -1,10 +1,19 @@
 import { encodeForSigningSponsor } from 'ripple-binary-codec'
 import { verify } from 'ripple-keypairs'
 import { Wallet } from 'xrpl'
+import type { Transaction } from 'xrpl'
 
 import {
   IntentValidationError,
   SignerCapabilityError,
+  submitTransactionAsync,
+} from '../../../src/index.js'
+import type {
+  Account,
+  Custodian,
+  SubmissionHandle,
+  SubmissionResult,
+  TransactorType,
 } from '../../../src/index.js'
 
 import {
@@ -198,5 +207,150 @@ describe('the sponsor option', () => {
     expect(submitted[0].Sponsor).toBeUndefined()
     expect(submitted[1].Account).toBe(holder.classicAddress)
     expect(submitted[1].Sponsor).toBe(issuer.classicAddress)
+  })
+})
+
+describe('the sponsorship summary on other paths', () => {
+  /** A custodian that records what it is handed and reports success. */
+  interface RecordingCustodian extends Custodian {
+    readonly handed: Transaction[]
+    cancelled: number
+  }
+
+  /**
+   * Build a custodian holding one account.
+   *
+   * @param kind - Which backend it stands in for.
+   * @param nativeOps - The transactors it takes natively.
+   * @returns The custodian.
+   */
+  function recordingCustodian(
+    kind: 'ripple-custody' | 'palisade-custody',
+    nativeOps: readonly TransactorType[],
+  ): RecordingCustodian {
+    const address = Wallet.generate().classicAddress
+    const source = kind === 'ripple-custody' ? 'custody' : 'palisade'
+    const result = (): SubmissionResult => ({
+      source,
+      response: {},
+      intent: undefined,
+      txHash: 'H',
+    })
+    const custodian: RecordingCustodian = {
+      kind,
+      handed: [],
+      cancelled: 0,
+      primary: { address },
+      capabilities: () => ({ nativeOps: new Set(nativeOps), allowRaw: true }),
+      listAccounts: async (): Promise<Account[]> => [
+        { address, signer: custodian },
+      ],
+      async sign(): Promise<never> {
+        throw new Error('not used')
+      },
+      async submitAndWait(tx): Promise<SubmissionResult> {
+        custodian.handed.push(tx)
+        return result()
+      },
+      async submitAsync(tx): Promise<SubmissionHandle> {
+        custodian.handed.push(tx)
+        return {
+          kind,
+          id: 'intent-1',
+          custodian,
+          poll: async () => result(),
+          wait: async () => result(),
+          async cancel(): Promise<void> {
+            custodian.cancelled += 1
+          },
+        }
+      },
+    }
+    return custodian
+  }
+
+  const POOL = { feePaid: true, reserveCovered: false, source: 'pool' }
+
+  it('reports a native Ripple Custody order', async () => {
+    const custodian = recordingCustodian('ripple-custody', ['AccountSet'])
+    const { client, wallets } = await sponsorshipClient({
+      handler: withBudget(budgetEntry()),
+      extraSigners: [custodian],
+    })
+    const result = await client.account.set(
+      { domain: 'example.com' },
+      {
+        from: custodian.primary.address,
+        sponsor: { account: wallets[0].classicAddress },
+      },
+    )
+    expect(custodian.handed[0].Sponsor).toBe(wallets[0].classicAddress)
+    expect(result.source).toBe('custody')
+    expect(result.sponsorship).toStrictEqual({
+      sponsor: wallets[0].classicAddress,
+      ...POOL,
+    })
+  })
+
+  it('reports a raw-signed Palisade write', async () => {
+    const custodian = recordingCustodian('palisade-custody', ['AccountSet'])
+    const { client, wallets } = await sponsorshipClient({
+      handler: withBudget(budgetEntry()),
+      extraSigners: [custodian],
+    })
+    const result = await client.account.set(
+      { domain: 'example.com' },
+      {
+        from: custodian.primary.address,
+        sponsor: { account: wallets[0].classicAddress },
+      },
+    )
+    expect(result.source).toBe('palisade')
+    expect(result.sponsorship).toStrictEqual({
+      sponsor: wallets[0].classicAddress,
+      ...POOL,
+    })
+  })
+
+  it('reports an asynchronous submission on its handle and results', async () => {
+    const custodian = recordingCustodian('ripple-custody', ['AccountSet'])
+    const { client, wallets } = await sponsorshipClient({
+      handler: withBudget(budgetEntry()),
+      extraSigners: [custodian],
+    })
+    const sponsor = wallets[0].classicAddress
+    const account = client.resolveAccount(custodian.primary.address)
+
+    const handle = await submitTransactionAsync(client, {
+      transaction: {
+        TransactionType: 'AccountSet',
+        Account: account.address,
+        Domain: '6578616D706C652E636F6D',
+      },
+      account,
+      sponsor: { account: sponsor },
+    })
+
+    const summary = { sponsor, ...POOL }
+    expect(handle.id).toBe('intent-1')
+    expect(handle.sponsorship).toStrictEqual(summary)
+    expect((await handle.poll()).sponsorship).toStrictEqual(summary)
+    expect((await handle.wait()).sponsorship).toStrictEqual(summary)
+    await handle.cancel?.()
+    expect(custodian.cancelled).toBe(1)
+  })
+
+  it('leaves an unsponsored asynchronous handle as the custodian gave it', async () => {
+    const custodian = recordingCustodian('ripple-custody', ['AccountSet'])
+    const { client } = await sponsorshipClient({ extraSigners: [custodian] })
+    const account = client.resolveAccount(custodian.primary.address)
+
+    const handle = await submitTransactionAsync(client, {
+      transaction: { TransactionType: 'AccountSet', Account: account.address },
+      account,
+    })
+
+    expect(handle.sponsorship).toBeUndefined()
+    expect(await handle.wait()).not.toHaveProperty('sponsorship')
   })
 })

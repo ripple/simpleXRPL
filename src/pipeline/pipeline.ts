@@ -8,6 +8,7 @@ import type {
   SubmissionContext,
   SubmissionHandle,
   SubmissionResult,
+  SponsorshipSummary,
 } from '../domain/index.js'
 import { IntentValidationError, SignerCapabilityError } from '../errors.js'
 import { uuidV7 } from '../ids/index.js'
@@ -151,8 +152,47 @@ export async function submitTransactionAsync(
       'An asynchronous submission cannot be captured into a Batch.',
     )
   }
-  const { account, resolved, context } = await prepareSubmission(host, request)
-  return account.signer.submitAsync(resolved, { ...context, async: true })
+  const { account, resolved, context, sponsored } = await prepareSubmission(
+    host,
+    request,
+  )
+  const handle = await account.signer.submitAsync(resolved, {
+    ...context,
+    async: true,
+  })
+  const sponsorship = summarizeResolved(sponsored)
+  return sponsorship === undefined
+    ? handle
+    : withHandleSponsorship(handle, sponsorship)
+}
+
+/**
+ * Report a sponsored write's summary on its handle and on every result the
+ * handle gives.
+ *
+ * @param handle - The custodian's handle.
+ * @param sponsorship - The summary.
+ * @returns A handle carrying it.
+ */
+function withHandleSponsorship(
+  handle: SubmissionHandle,
+  sponsorship: SponsorshipSummary,
+): SubmissionHandle {
+  const { cancel } = handle
+  return {
+    kind: handle.kind,
+    id: handle.id,
+    custodian: handle.custodian,
+    sponsorship,
+    poll: async () => ({ ...(await handle.poll()), sponsorship }),
+    wait: async (timeoutMs) => ({
+      ...(await handle.wait(timeoutMs)),
+      sponsorship,
+    }),
+    ...(cancel === undefined
+      ? {}
+      : { cancel: async () => cancel.call(handle) }),
+  }
 }
 
 /**

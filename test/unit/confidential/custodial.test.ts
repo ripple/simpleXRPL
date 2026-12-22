@@ -695,6 +695,50 @@ describe('a sponsor on an operation the signer builds itself', () => {
     })
   })
 
+  it('sponsors the key registration ahead of a first conversion too', async () => {
+    const world = await custodialWorld()
+    world.ledger.budget = {
+      LedgerEntryType: 'Sponsorship',
+      Flags: 0,
+      FeeAmount: '1000000',
+      RemainingOwnerCount: 0,
+    }
+
+    await world.client.token.convertToConfidential(
+      { amount: world.amount('5') },
+      { from: world.custodial, sponsor: { account: world.alice } },
+    )
+
+    expect(world.signer.confidential).toHaveLength(2)
+    expect(
+      world.signer.confidential.map((request) => request.sponsorship),
+    ).toStrictEqual([
+      { sponsor: world.alice, flags: 1 },
+      { sponsor: world.alice, flags: 1 },
+    ])
+  })
+
+  it('refuses a budget with no fee left before handing anything over', async () => {
+    const world = await custodialWorld()
+    await setCustodialBalance(world)
+    world.ledger.budget = {
+      LedgerEntryType: 'Sponsorship',
+      Flags: 0,
+      RemainingOwnerCount: 3,
+    }
+
+    const error = await failureOf(
+      world.client.token.mergeInbox(
+        { mptIssuanceId: world.mptIssuanceId },
+        { from: world.custodial, sponsor: { account: world.alice } },
+      ),
+    )
+
+    expect(error).toBeInstanceOf(IntentValidationError)
+    expect((error as Error).message).toMatch(/no fee budget left/u)
+    expect(world.signer.confidential).toHaveLength(0)
+  })
+
   it('refuses a sponsor with no budget, since the signer takes no co-signature', async () => {
     const world = await custodialWorld()
     await setCustodialBalance(world)

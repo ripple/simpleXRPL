@@ -54,7 +54,11 @@ export interface BatchOperationOptions {
    * one, the sponsor signs the Batch, so it must be one of this client's
    * accounts on a signer that can co-sign a Batch; a sponsor that is the
    * Batch's `from` account signs it anyway. A Batch submitted by Ripple
-   * Custody takes budget-backed sponsors only.
+   * Custody takes budget-backed sponsors only. Operations that together draw
+   * more reserves from one budget than it has left are refused.
+   *
+   * The Batch's result has no `sponsorship` summary: the sponsor fields are
+   * on each inner transaction, as `batch.retrieve` reads them back.
    */
   readonly sponsor?: SponsorOption
 }
