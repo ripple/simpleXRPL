@@ -8,6 +8,7 @@ import type {
   LedgerRequest,
   SimpleXRPLClient,
 } from '../../../src/index.js'
+import { entryNotFound } from '../helpers/entry-not-found.js'
 
 /** A ledger response, as a handler gives it. */
 export type LedgerAnswer = Readonly<Record<string, unknown>> | undefined
@@ -105,7 +106,7 @@ export async function sponsorshipClient(options?: {
       requests.push(request)
       const answer = handler(request)
       if (answer === undefined) {
-        throw new Error('entryNotFound')
+        throw entryNotFound()
       }
       return answer as T
     },

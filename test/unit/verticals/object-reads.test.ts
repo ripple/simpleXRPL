@@ -1,4 +1,4 @@
-import { encodeMPTokenMetadata, Wallet } from 'xrpl'
+import { encodeMPTokenMetadata, RippledError, Wallet } from 'xrpl'
 import type { MPTokenMetadata, Transaction } from 'xrpl'
 
 import { LocalSigner, SimpleXRPL } from '../../../src/index.js'
@@ -8,6 +8,7 @@ import type {
   SimpleXRPLClient,
 } from '../../../src/index.js'
 import { toHex } from '../../../src/verticals/hex.js'
+import { entryNotFound } from '../helpers/entry-not-found.js'
 
 const ISSUER = Wallet.generate().classicAddress
 const HOLDER = Wallet.generate().classicAddress
@@ -43,7 +44,7 @@ function fakeLedger(handlers: {
       if (req.command === 'ledger_entry') {
         const node = handlers.ledgerEntry?.()
         if (node === undefined) {
-          throw new Error('entryNotFound')
+          throw entryNotFound()
         }
         return { result: { node } } as unknown as T
       }
@@ -184,6 +185,21 @@ describe('Token reads', () => {
     expect(data?.metadata?.ticker).toBe('TBILL')
     // The issuer carries the issuance's own reserve.
     expect(data?.sponsor).toBeNull()
+  })
+
+  it('retrieve passes a server error through instead of calling the issuance absent', async () => {
+    const client = await clientWith(
+      fakeLedger({
+        ledgerEntry() {
+          throw new RippledError("Invalid field 'mpt_issuance'.", {
+            error: 'malformedMPTokenIssuance',
+          })
+        },
+      }),
+    )
+    await expect(
+      client.token.retrieve({ mptIssuanceId: 'not-an-id' }),
+    ).rejects.toBeInstanceOf(RippledError)
   })
 
   it('retrieve returns undefined data when the issuance is absent', async () => {

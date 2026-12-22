@@ -107,28 +107,35 @@ describe('which writes are reserve-sponsored by default', () => {
     expect(submitted[0].SponsorFlags).toBe(1)
   })
 
+  /** `RippleState` flags: that side of the line holds a reserve. */
+  const LSF_LOW_RESERVE = 0x00010000
+  const LSF_HIGH_RESERVE = 0x00020000
+
   /**
-   * ALICE client whose ledger holds a budget and the holder's (low) side of a
-   * trust line.
+   * ALICE client whose ledger holds a budget and a trust line with the holder
+   * on one side of it.
    *
-   * @param holderHoldsReserve - Whether the holder's side holds a reserve.
+   * @param side - The side of the line the holder is on.
+   * @param lineFlags - The line's flags.
    * @returns The fixture.
    */
   async function withLine(
-    holderHoldsReserve: boolean,
+    side: 'low' | 'high',
+    lineFlags: number,
   ): ReturnType<typeof sponsorshipClient> {
     const holder = { address: '' }
     const budget = withBudget(budgetEntry())
     const handler: RequestHandler = (request): LedgerAnswer => {
       if (request.command === 'ledger_entry' && 'ripple_state' in request) {
+        const own = { issuer: holder.address, currency: 'USD', value: '1' }
+        const other = { issuer: BOB, currency: 'USD', value: '0' }
         return {
           result: {
             node: {
               LedgerEntryType: 'RippleState',
-              LowLimit: { issuer: holder.address, currency: 'USD', value: '1' },
-              HighLimit: { issuer: BOB, currency: 'USD', value: '0' },
-              // lsfLowReserve
-              Flags: holderHoldsReserve ? 0x00010000 : 0,
+              LowLimit: side === 'low' ? own : other,
+              HighLimit: side === 'low' ? other : own,
+              Flags: lineFlags,
             },
           },
         }
@@ -140,13 +147,33 @@ describe('which writes are reserve-sponsored by default', () => {
     return fixture
   }
 
-  it.each([
-    [true, 1],
-    [false, 3],
+  it.each<{
+    side: 'low' | 'high'
+    state: string
+    lineFlags: number
+    flags: number
+  }>([
+    { side: 'low', state: 'holds one', lineFlags: LSF_LOW_RESERVE, flags: 1 },
+    { side: 'low', state: 'holds none', lineFlags: 0, flags: 3 },
+    { side: 'high', state: 'holds one', lineFlags: LSF_HIGH_RESERVE, flags: 1 },
+    { side: 'high', state: 'holds none', lineFlags: 0, flags: 3 },
+    // The other side's reserve says nothing about the holder's.
+    {
+      side: 'low',
+      state: 'holds none while the other side does',
+      lineFlags: LSF_HIGH_RESERVE,
+      flags: 3,
+    },
+    {
+      side: 'high',
+      state: 'holds none while the other side does',
+      lineFlags: LSF_LOW_RESERVE,
+      flags: 3,
+    },
   ])(
-    'sponsors a trust line reserve only when the holder side holds none (holds one: %s)',
-    async (holds, flags) => {
-      const { client, wallets, submitted } = await withLine(holds)
+    'sponsors a trust line reserve only when the holder side holds none ($side side $state)',
+    async ({ side, lineFlags, flags }) => {
+      const { client, wallets, submitted } = await withLine(side, lineFlags)
       const [issuer, holder] = wallets
       await client.iou.issue(
         { ticker: 'USD', holder: holder.classicAddress },

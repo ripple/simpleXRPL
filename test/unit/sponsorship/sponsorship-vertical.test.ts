@@ -271,6 +271,95 @@ describe('Sponsorship.transfer and end', () => {
     expect(submitted[0].SponsorSignature).toBeDefined()
   })
 
+  it('transfer of an account draws on no reserve allowance', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: answering({
+        // The new sponsor funded fees only: no allowance at all.
+        budget: budgetEntry({ RemainingOwnerCount: undefined }),
+        accountRoot: { LedgerEntryType: 'AccountRoot' },
+      }),
+    })
+    await client.sponsorship.transfer({ sponsor: wallets[1].classicAddress })
+    expect(submitted[0]).toMatchObject({
+      TransactionType: 'SponsorshipTransfer',
+      Flags: SponsorshipTransferFlags.tfSponsorshipCreate,
+      SponsorFlags: 2,
+    })
+    expect(submitted[0].SponsorSignature).toBeDefined()
+  })
+
+  it('transfer of an entry needs the allowance, and offers no way round it', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: answering({
+        budget: budgetEntry({
+          Owner: 'rSponsor',
+          Sponsee: 'rOwner',
+          RemainingOwnerCount: 0,
+        }),
+        entry: { LedgerEntryType: 'MPToken', Account: 'rOwner' },
+      }),
+    })
+    await expect(
+      client.sponsorship.transfer({
+        sponsor: wallets[1].classicAddress,
+        objectID: OBJECT_ID,
+      }),
+    ).rejects.toThrow(
+      new IntentValidationError(
+        'The sponsorship budget rSponsor → rOwner has no reserve allowance ' +
+          'left, and an existing budget always holds the reserve. Add to it ' +
+          'with `sponsorship.update({ reserveCountDelta })`.',
+      ),
+    )
+    expect(submitted).toHaveLength(0)
+  })
+
+  it('transfer has the new sponsor pay the fee too when asked', async () => {
+    const cosigned = await sponsorshipClient({
+      handler: answering({ accountRoot: { LedgerEntryType: 'AccountRoot' } }),
+    })
+    const moved = await cosigned.client.sponsorship.transfer({
+      sponsor: cosigned.wallets[1].classicAddress,
+      sponsorPaysFee: true,
+    })
+    expect(cosigned.submitted[0].SponsorFlags).toBe(3)
+    expect(cosigned.submitted[0].SponsorSignature).toBeDefined()
+    expect(moved.sponsorship).toMatchObject({
+      feePaid: true,
+      reserveCovered: true,
+    })
+
+    const budgeted = await sponsorshipClient({
+      handler: answering({
+        budget: budgetEntry(),
+        entry: { LedgerEntryType: 'MPToken', Account: 'rOwner' },
+      }),
+    })
+    await budgeted.client.sponsorship.transfer({
+      sponsor: budgeted.wallets[1].classicAddress,
+      objectID: OBJECT_ID,
+      sponsorPaysFee: true,
+    })
+    expect(budgeted.submitted[0].SponsorFlags).toBe(3)
+    expect(budgeted.submitted[0].SponsorSignature).toBeUndefined()
+  })
+
+  it('transfer names its own option when the budget cannot pay the fee', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: answering({
+        budget: budgetEntry({ FeeAmount: undefined }),
+        accountRoot: { LedgerEntryType: 'AccountRoot' },
+      }),
+    })
+    await expect(
+      client.sponsorship.transfer({
+        sponsor: wallets[1].classicAddress,
+        sponsorPaysFee: true,
+      }),
+    ).rejects.toThrow(/or leave `sponsorPaysFee` unset\./u)
+    expect(submitted).toHaveLength(0)
+  })
+
   it('transfer refuses a sponsor that already holds it, or cannot co-sign', async () => {
     const { client, wallets } = await sponsorshipClient({
       handler: answering({

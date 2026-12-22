@@ -17,9 +17,10 @@ const LSF_ACCEPTED = 0x00010000
 type Entry = Readonly<Record<string, unknown>>
 
 /**
- * List the entries and accounts whose reserve an account holds. Only a Clio
- * server answers this (`account_sponsoring`): xrpld keeps no index from a
- * sponsor to what it sponsors.
+ * List the entries and accounts whose reserve an account holds. This uses the
+ * proposed `account_sponsoring` method, which no server serves yet; it is
+ * expected on Clio, since xrpld keeps no index from a sponsor to what it
+ * sponsors.
  *
  * @param host - The client the read runs against.
  * @param params - The sponsor (default: the primary signer's account) and
@@ -82,9 +83,10 @@ async function requestPage(
   } catch (error) {
     if (isUnknownCommand(error)) {
       throw new SimpleXRPLError(
-        '`account.listSponsoring` needs a Clio server that serves ' +
-          '`account_sponsoring`; the connected server does not. Connect the ' +
-          'client to such a server for this read.',
+        '`account.listSponsoring` needs a server that serves the proposed ' +
+          '`account_sponsoring` method, and the connected server does not. ' +
+          'No server is known to serve it yet; `account.retrieve` gives the ' +
+          'count of what an account sponsors.',
         { cause: error },
       )
     }
@@ -133,7 +135,9 @@ function ownersOf(entry: Entry, sponsor: string): Array<string | null> {
     case 'MPTokenIssuance':
       return [stringField(entry, 'Issuer')]
     default:
-      return [stringField(entry, 'Account')]
+      // Most entries name their owner `Account`; a few, a budget among them,
+      // name it `Owner`.
+      return [stringField(entry, 'Account') ?? stringField(entry, 'Owner')]
   }
 }
 

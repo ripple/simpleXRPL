@@ -240,6 +240,34 @@ describe('sponsors across a whole Batch', () => {
     expect(fixture.ledger.submitted).toHaveLength(0)
   })
 
+  it.each(['onlyOne', 'untilFailure', 'independent'] as const)(
+    'leaves a Batch that need not apply every operation to each one’s own check (%s)',
+    async (mode) => {
+      const fixture = await batchClient({
+        signerCount: 3,
+        budget: { ...BUDGET, RemainingOwnerCount: 1 },
+      })
+      const [submitter, holder, sponsor] = fixture.addresses
+
+      await fixture.client.batch.submit(
+        mode,
+        (op) => [
+          op.token.authorize(
+            { mptIssuanceId: MPT_ID },
+            { from: holder, sponsor: { account: sponsor } },
+          ),
+          op.token.authorize(
+            { mptIssuanceId: OTHER_MPT_ID },
+            { from: holder, sponsor: { account: sponsor } },
+          ),
+        ],
+        { from: submitter },
+      )
+
+      expect(fixture.ledger.submitted).toHaveLength(1)
+    },
+  )
+
   it('takes operations the budget covers together', async () => {
     const fixture = await batchClient({
       signerCount: 3,

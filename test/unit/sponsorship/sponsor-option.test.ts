@@ -1,6 +1,6 @@
 import { encodeForSigningSponsor } from 'ripple-binary-codec'
 import { verify } from 'ripple-keypairs'
-import { Wallet } from 'xrpl'
+import { Wallet, encode, verifySignature } from 'xrpl'
 import type { Transaction } from 'xrpl'
 
 import {
@@ -115,7 +115,22 @@ describe('the sponsor option', () => {
       { domain: 'example.com' },
       { sponsor: { account: wallets[1].classicAddress } },
     )
-    expect(submitted[0].SponsorSignature).toBeDefined()
+    const [tx] = submitted
+    const signature = tx.SponsorSignature as {
+      SigningPubKey: string
+      TxnSignature: string
+    }
+    expect(signature.SigningPubKey).toBe(wallets[1].publicKey)
+    const { SponsorSignature: _ignored, ...signed } = tx
+    expect(
+      verify(
+        encodeForSigningSponsor(signed),
+        signature.TxnSignature,
+        wallets[1].publicKey,
+      ),
+    ).toBe(true)
+    // The account's own signature still holds with the sponsor's added.
+    expect(verifySignature(encode(tx as unknown as Transaction))).toBe(true)
   })
 
   it('refuses a write a budget cannot pay for, instead of failing on the ledger', async () => {
@@ -352,5 +367,119 @@ describe('the sponsorship summary on other paths', () => {
 
     expect(handle.sponsorship).toBeUndefined()
     expect(await handle.wait()).not.toHaveProperty('sponsorship')
+  })
+})
+
+describe('what a budget asks of the sponsor', () => {
+  /** `lsfSponsorshipRequireSignForFee` and `…ForReserve`. */
+  const REQUIRE_SIGN_FOR_FEE = 0x00010000
+  const REQUIRE_SIGN_FOR_RESERVE = 0x00020000
+
+  it('takes no signature for a fee when only the reserve requires one', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: withBudget(budgetEntry({ Flags: REQUIRE_SIGN_FOR_RESERVE })),
+    })
+    await client.account.set(
+      { domain: 'example.com' },
+      { sponsor: { account: wallets[1].classicAddress } },
+    )
+    expect(submitted[0].SponsorFlags).toBe(1)
+    expect(submitted[0].SponsorSignature).toBeUndefined()
+  })
+
+  it('takes no signature for a reserve when only the fee requires one', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: withBudget(budgetEntry({ Flags: REQUIRE_SIGN_FOR_FEE })),
+    })
+    await client.token.authorize(
+      { mptIssuanceId: MPT_ID },
+      { sponsor: { account: wallets[1].classicAddress, fee: false } },
+    )
+    expect(submitted[0].SponsorFlags).toBe(2)
+    expect(submitted[0].SponsorSignature).toBeUndefined()
+  })
+
+  it('takes the signature for a reserve that requires one', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      handler: withBudget(budgetEntry({ Flags: REQUIRE_SIGN_FOR_RESERVE })),
+    })
+    const result = await client.token.authorize(
+      { mptIssuanceId: MPT_ID },
+      { sponsor: { account: wallets[1].classicAddress } },
+    )
+    expect(submitted[0].SponsorFlags).toBe(3)
+    expect(submitted[0].SponsorSignature).toBeDefined()
+    expect(result.sponsorship?.source).toBe('cosigned')
+  })
+
+  it('says how to go on when a fee-only budget meets a write that creates an entry', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      // Funded with a fee budget and no reserve allowance.
+      handler: withBudget(budgetEntry({ RemainingOwnerCount: undefined })),
+    })
+    const sponsor = wallets[1].classicAddress
+    await expect(
+      client.token.authorize(
+        { mptIssuanceId: MPT_ID },
+        { sponsor: { account: sponsor } },
+      ),
+    ).rejects.toThrow(
+      /or pass `reserve: false` for the account to hold this MPTokenAuthorize's reserve itself\./u,
+    )
+    expect(submitted).toHaveLength(0)
+
+    // The advice works: the budget pays the fee, the account holds the reserve.
+    await client.token.authorize(
+      { mptIssuanceId: MPT_ID },
+      { sponsor: { account: sponsor, reserve: false } },
+    )
+    expect(submitted[0].SponsorFlags).toBe(1)
+  })
+
+  it('refuses a fee above what the budget has left', async () => {
+    const { client, wallets, submitted } = await sponsorshipClient({
+      // The fixture's fee is 12 drops.
+      handler: withBudget(budgetEntry({ FeeAmount: '5' })),
+    })
+    await expect(
+      client.account.set(
+        { domain: 'example.com' },
+        { sponsor: { account: wallets[1].classicAddress } },
+      ),
+    ).rejects.toThrow(/more than the 5 drops left/u)
+    expect(submitted).toHaveLength(0)
+  })
+
+  it('refuses a sponsor whose signer cannot co-sign', async () => {
+    const address = Wallet.generate().classicAddress
+    const custodian: Custodian = {
+      kind: 'ripple-custody',
+      primary: { address },
+      capabilities: () => ({ nativeOps: new Set(), allowRaw: false }),
+      listAccounts: async (): Promise<Account[]> => [
+        { address, signer: custodian },
+      ],
+      async sign(): Promise<never> {
+        throw new Error('not used')
+      },
+      async submitAndWait(): Promise<never> {
+        throw new Error('not used')
+      },
+      async submitAsync(): Promise<never> {
+        throw new Error('not used')
+      },
+    }
+    const { client, submitted } = await sponsorshipClient({
+      extraSigners: [custodian],
+    })
+    const refused = client.account.set(
+      { domain: 'example.com' },
+      { sponsor: { account: address } },
+    )
+    await expect(refused).rejects.toBeInstanceOf(SignerCapabilityError)
+    await expect(refused).rejects.toThrow(
+      /its ripple-custody signer cannot co-sign as a sponsor/u,
+    )
+    expect(submitted).toHaveLength(0)
   })
 })

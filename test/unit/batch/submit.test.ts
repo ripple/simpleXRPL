@@ -459,8 +459,9 @@ describe('batch.submit — multiple accounts', () => {
       ]),
     ).rejects.toThrow(
       new SignerCapabilityError(
-        `${custodial} has a transaction in this Batch, but its signer ` +
-          '(palisade-custody) cannot co-sign a Batch yet.',
+        `${custodial} must sign this Batch (it has a transaction in it, or ` +
+          'sponsors one), but its signer (palisade-custody) cannot co-sign a ' +
+          'Batch yet.',
       ),
     )
     expect(ledger.submitted).toHaveLength(0)

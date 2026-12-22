@@ -153,9 +153,10 @@ async function assertReserveOnly(
 }
 
 /**
- * Check that each budget a Batch draws on holds a reserve for every
- * operation that draws on it. Each operation was checked on its own when it
- * was queued; this catches several that together ask for more than is left.
+ * Check that each budget an all-or-nothing Batch draws on holds a reserve for
+ * every operation that draws on it. Each operation was checked on its own
+ * when it was queued; this catches several that together ask for more than is
+ * left. It is not for the other modes, where not every operation applies.
  *
  * @param host - The client.
  * @param inners - The Batch's plain inner transactions.

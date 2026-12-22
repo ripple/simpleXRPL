@@ -130,6 +130,15 @@ export interface SponsorshipTransferParams {
    * own base reserve.
    */
   readonly objectID?: string
+  /**
+   * Have the new sponsor pay this transaction's fee as well. An account that
+   * holds no XRP of its own, such as one created with
+   * `account.activate({ sponsored: true })`, can only move its reserve this
+   * way.
+   *
+   * @defaultValue `false`
+   */
+  readonly sponsorPaysFee?: boolean
 }
 
 /** Parameters for `Sponsorship.end`. */

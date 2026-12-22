@@ -356,7 +356,7 @@ describe('Token vertical', () => {
     }
 
     it('builds MPTokenIssuanceDestroy', async () => {
-      const { client, txs } = await tokenClient()
+      const { client, txs } = await clientWithOutstanding('0')
       await client.token.destroy({ mptIssuanceId: MPT_ID })
       const tx = txs[0] as MPTokenIssuanceDestroy
       expect(tx.TransactionType).toBe('MPTokenIssuanceDestroy')

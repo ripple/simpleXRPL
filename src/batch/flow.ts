@@ -81,8 +81,9 @@ function assertSignersCanBatch(
   for (const cosigner of cosigners) {
     if (cosigner.signer.signBatch === undefined) {
       throw new SignerCapabilityError(
-        `${cosigner.address} has a transaction in this Batch, but its signer ` +
-          `(${cosigner.signer.kind}) cannot co-sign a Batch yet.`,
+        `${cosigner.address} must sign this Batch (it has a transaction in ` +
+          `it, or sponsors one), but its signer (${cosigner.signer.kind}) ` +
+          'cannot co-sign a Batch yet.',
       )
     }
   }
@@ -319,12 +320,16 @@ export async function submitCollected(
 ): Promise<SubmissionResult<BatchOutcome>> {
   const { mode, collected, context } = batch
   const submitter = context.account
-  await assertBudgetsCoverBatch(
-    host,
-    collected.inners.filter(
-      (inner): inner is InnerTransaction => !isConfidentialInner(inner),
-    ),
-  )
+  // Only an all-or-nothing Batch applies every operation: in the other modes
+  // some may not apply, so each operation's own check is the right one.
+  if (mode === 'allOrNothing') {
+    await assertBudgetsCoverBatch(
+      host,
+      collected.inners.filter(
+        (inner): inner is InnerTransaction => !isConfidentialInner(inner),
+      ),
+    )
+  }
   const cosigners = requiredBatchSigners(
     submitter.address,
     collected.inners,

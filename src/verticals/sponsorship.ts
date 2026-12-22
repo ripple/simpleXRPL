@@ -182,12 +182,19 @@ export class Sponsorship {
    * The new sponsor authorizes it like any sponsored write: from a budget it
    * funded for the calling account, else by co-signing. Moving an account's
    * own base reserve always needs the co-signature, so the sponsor must then
-   * be on a local or external signer of this client.
+   * be on a local or external signer of this client; that move draws on no
+   * budget's reserve allowance.
+   *
+   * The calling account pays the fee unless `sponsorPaysFee` is set, which has
+   * the new sponsor pay it too: the only way for an account that holds no XRP
+   * of its own, such as one created with `account.activate({ sponsored: true
+   * })`.
    *
    * On Ripple Custody this signs raw (it has no operation for it), so the
    * account needs raw signing enabled.
    *
-   * @param params - The new sponsor, and the entry (omit for the account).
+   * @param params - The new sponsor, the entry (omit for the account), and
+   * whether the sponsor pays the fee.
    * @param options - The owner (`from`, default: the primary), and the usual
    * write options.
    * @returns The result, naming what moved and to whom.
@@ -226,7 +233,7 @@ export class Sponsorship {
       idempotencyKey: options?.idempotencyKey,
       sponsor: {
         account: params.sponsor,
-        fee: false,
+        fee: params.sponsorPaysFee ?? false,
         reserve: true,
         alwaysCosign: params.objectID === undefined,
       },

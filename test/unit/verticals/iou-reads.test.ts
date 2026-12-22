@@ -7,6 +7,7 @@ import type {
   LedgerRequest,
   SimpleXRPLClient,
 } from '../../../src/index.js'
+import { entryNotFound } from '../helpers/entry-not-found.js'
 
 const ISSUER = Wallet.generate().classicAddress
 const SPONSOR = Wallet.generate().classicAddress
@@ -92,7 +93,7 @@ function fakeLedger(requests: LedgerRequest[]): LedgerPort {
         if (currency === 'USD') {
           return { result: { node: usdLine(accounts[0]) } } as unknown as T
         }
-        throw new Error('entryNotFound')
+        throw entryNotFound()
       }
       return {} as T
     },
