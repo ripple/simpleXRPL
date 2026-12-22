@@ -1,3 +1,10 @@
+/**
+ * Each block below is one run of steps that build on each other, so a step
+ * that fails skips the rest of its block. The other blocks still run.
+ *
+ * @jest-environment ./test/contract/helpers/chained-blocks-environment.cjs
+ */
+
 import { Client, xrpToDrops } from 'xrpl'
 
 import {
@@ -557,6 +564,7 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
 
   // The token the Batch test issues, for the test after it to remove.
   let batchTokenId: string | undefined
+  let batchTokenRetired = false
 
   /**
    * The sponsor's budget for the sponsee, as the ledger shows it.
@@ -611,9 +619,18 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
   }, LIVE_TIMEOUT_MS)
 
   afterAll(async () => {
+    // A failed test skips the ones after it, the clean-up among them. Without
+    // this, the sponsor would be left holding the token's reserves.
+    if (batchTokenId !== undefined && !batchTokenRetired) {
+      const mptIssuanceId = batchTokenId
+      await client.token
+        .unauthorize({ mptIssuanceId }, { from: SPONSEE })
+        .catch(() => undefined)
+      await client.token.destroy({ mptIssuanceId }).catch(() => undefined)
+    }
     await ledger.disconnect()
     await client.disconnect()
-  })
+  }, LIVE_TIMEOUT_MS * 2)
 
   it(
     'refuses a sponsored write with no budget before proposing anything',
@@ -813,6 +830,7 @@ describeDevbox('Ripple Custody sponsored fees (contract)', () => {
         { from: SPONSEE },
       )
       await client.token.destroy({ mptIssuanceId: batchTokenId })
+      batchTokenRetired = true
       await expect(
         ledger.request({
           command: 'ledger_entry',

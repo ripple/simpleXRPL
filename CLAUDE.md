@@ -88,6 +88,10 @@ sharing `jest.config.base.cjs`):
   sandbox tests belong here, not in `test/integration/`** — even when the suite
   also round-trips through the testnet, as the Palisade and AWS KMS ones do.
   - Named `<backend>.contract.test.ts`.
+  - A suite whose tests build on each other opts into
+    `helpers/chained-blocks-environment.cjs` with a `@jest-environment`
+    docblock: a failed test then skips the rest of its `describe` block.
+    Clean-up such a suite relies on belongs in `afterAll`, which still runs.
   - Each suite is gated on its own credentials and self-skips when they're
     absent, so the tier is safe to run anywhere. Add new credentials to the
     `contract-tests` job in `.github/workflows/ci.yml`, which runs the whole

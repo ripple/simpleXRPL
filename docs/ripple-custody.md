@@ -593,6 +593,13 @@ it. For an intent proposal, the error carries the `intentId` — check it with
 `api.waitForIntent`, or re-submit with that idempotency key, rather than
 proposing it again under a new one.
 
+A read (`GET`) the gateway did not answer is sent again, up to four more times
+over about seven seconds: when the connection was refused or dropped, or the
+gateway answered 502, 503 or 504. This keeps a wait on an intent or a
+transaction going through a gateway restart, where one lost status check would
+otherwise lose track of a write that goes on to land. A write is never sent
+again this way, since Custody may have acted on it.
+
 A failed dry-run pre-flight throws a `DryRunFailedError`, carrying Custody's full
 `response`.
 
