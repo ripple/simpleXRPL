@@ -11,6 +11,7 @@ import type { CustodyAuthService } from '../auth/custody-auth.service.js'
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './http-port.js'
 import type { CustodyHttpPort, HttpResponse } from './http-port.js'
 import { knownIssueHint, type FailedRequest } from './known-issues.js'
+import { READ_RETRY_DELAYS_MS, retryRead } from './read-retry.js'
 
 const HTTP_UNAUTHORIZED = 401
 const HTTP_ERROR_THRESHOLD = 400
@@ -25,6 +26,12 @@ export interface CustodyHttpClientOptions {
   auth: CustodyAuthService
   /** Abort each request after this many milliseconds. Defaults to 30 000. */
   timeoutMs?: number
+  /**
+   * The wait before each further attempt of a read (`GET`) the gateway did
+   * not answer; an empty list sends every read once. Defaults to four more
+   * attempts over 7.5 s.
+   */
+  readRetryDelaysMs?: readonly number[]
 }
 
 /** A query value; `undefined`/`null`/non-scalar entries are dropped. */
@@ -167,6 +174,7 @@ export class CustodyHttpClient {
   private readonly http: CustodyHttpPort
   private readonly auth: CustodyAuthService
   private readonly timeoutMs: number
+  private readonly readRetryDelaysMs: readonly number[]
 
   /**
    * Construct a CustodyHttpClient.
@@ -184,6 +192,7 @@ export class CustodyHttpClient {
     this.http = options.http
     this.auth = options.auth
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    this.readRetryDelaysMs = options.readRetryDelaysMs ?? READ_RETRY_DELAYS_MS
   }
 
   /**
@@ -241,7 +250,9 @@ export class CustodyHttpClient {
   }
 
   /**
-   * Send with bearer injection and a single 401 refresh-and-replay.
+   * Send a request and return its successful response. A read the gateway
+   * did not answer is sent again (see {@link retryRead}); a write never is,
+   * since Custody may have acted on it.
    *
    * @param method - The HTTP method.
    * @param url - The absolute request URL.
@@ -255,15 +266,37 @@ export class CustodyHttpClient {
     url: string,
     body?: string,
   ): Promise<HttpResponse> {
-    let response = await this.sendOnce({ method, url, body }, false)
-    if (response.status === HTTP_UNAUTHORIZED) {
-      // One refresh-and-retry with a fresh challenge-signed token.
-      response = await this.sendOnce({ method, url, body }, true)
-    }
+    const response = await retryRead(
+      async () => this.sendAuthorized({ method, url, body }),
+      method === 'GET' ? this.readRetryDelaysMs : [],
+    )
     if (response.status >= HTTP_ERROR_THRESHOLD) {
       throw toError({ url, body }, response)
     }
     return response
+  }
+
+  /**
+   * Send with bearer injection and a single 401 refresh-and-replay.
+   *
+   * @param request - The request.
+   * @param request.method - The HTTP method.
+   * @param request.url - The absolute request URL.
+   * @param request.body - Optional serialized request body.
+   * @returns The HTTP response, whatever its status.
+   * @throws {@link CustodyTimeoutError} if no response came within the timeout.
+   */
+  private async sendAuthorized(request: {
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+    url: string
+    body: string | undefined
+  }): Promise<HttpResponse> {
+    const response = await this.sendOnce(request, false)
+    if (response.status !== HTTP_UNAUTHORIZED) {
+      return response
+    }
+    // One refresh-and-retry with a fresh challenge-signed token.
+    return this.sendOnce(request, true)
   }
 
   /**

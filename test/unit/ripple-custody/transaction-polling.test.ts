@@ -149,6 +149,39 @@ describe('pollTransactionOnChain', () => {
     expect(result).toEqual({ txHash: 'HASH5', transactionId: 'tx-1' })
   })
 
+  it('survives a connection the gateway dropped while the transaction was in flight', async () => {
+    jest.useFakeTimers()
+    try {
+      // Counted here: the fake only counts the calls it answered.
+      let reads = 0
+      const { client, http } = makeClient(() => {
+        reads += 1
+        if (reads === 1) {
+          throw new TypeError('fetch failed', {
+            cause: new Error('connect ECONNREFUSED 203.0.113.7:443'),
+          })
+        }
+        return ok(
+          txCollection({
+            ledgerStatus: 'Confirmed',
+            ledgerTransactionId: 'HASH1',
+            ledgerData: null,
+          }),
+        )
+      })
+
+      const pending = pollTransactionOnChain({ client, ...options })
+      // The read is sent again after the first wait.
+      await jest.advanceTimersByTimeAsync(500)
+
+      // The write is not lost track of: it landed, and its hash is returned.
+      expect(await pending).toMatchObject({ txHash: 'HASH1' })
+      expect(http.requests).toHaveLength(2)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('returns undefined when confirmation never arrives before the timeout', async () => {
     const { client } = makeClient(() =>
       ok(
