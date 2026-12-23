@@ -512,6 +512,31 @@ export interface ConfidentialSubmission {
 }
 
 /**
+ * A request for the amounts of a confidential balance, to a backend that
+ * holds the account's confidential key (see
+ * {@link Custodian.readConfidentialBalance}).
+ */
+export interface ConfidentialBalanceRequest {
+  /** The holder: one of the backend's own accounts. */
+  readonly account: Account
+
+  /** The MPT issuance id of the token. */
+  readonly mptIssuanceID: string
+}
+
+/**
+ * What a backend reports of a confidential balance it holds the key to, in
+ * the token's base units. An amount it cannot report is left out.
+ */
+export interface ConfidentialBalanceAmounts {
+  /** The spendable balance. */
+  readonly spending?: bigint
+
+  /** Funds received and not yet merged. */
+  readonly inbox?: bigint
+}
+
+/**
  * A signing backend. Each implementation (local, Ripple Custody, Palisade)
  * adapts the canonical xrpl transaction to one backend's API and submission
  * flow, and is the unit of configuration on a client.
@@ -627,6 +652,16 @@ export interface Custodian {
    * together with {@link Custodian.submitConfidential}.
    */
   readonly provisionConfidentialKey?: (account: Account) => Promise<string>
+
+  /**
+   * The amounts of a confidential balance one of this backend's accounts
+   * holds, decrypted with the key the backend keeps for it. Present on
+   * backends that hold confidential keys and can report what a balance
+   * decrypts to; without it, such an account's amounts stay encrypted.
+   */
+  readonly readConfidentialBalance?: (
+    request: ConfidentialBalanceRequest,
+  ) => Promise<ConfidentialBalanceAmounts>
 
   /**
    * Look up one of this custodian's own references to another party (see

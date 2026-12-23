@@ -107,6 +107,12 @@ jobs:
     # The suites run one after another, and a governed Custody transaction
     # takes half a minute to a minute to land.
     timeout-minutes: 40
+    # Every run uses the same custodian accounts, and two runs at once take
+    # each other's sequence numbers. A second run waits for the first; if more
+    # queue up behind it, only the newest is kept.
+    concurrency:
+      group: contract-tests
+      cancel-in-progress: false
     permissions:
       # Required to mint the OIDC token that the AWS role assumption below
       # exchanges for short-lived credentials. `contents: read` is otherwise the

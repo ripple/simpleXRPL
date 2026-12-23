@@ -5,6 +5,8 @@ import type {
   AccountRef,
   BatchSignRequest,
   BatchSubmitRequest,
+  ConfidentialBalanceAmounts,
+  ConfidentialBalanceRequest,
   ConfidentialOperation,
   ConfidentialPlacement,
   ConfidentialSubmission,
@@ -53,6 +55,7 @@ import { awaitIntentOnLedger } from './submission/await-on-ledger.js'
 import { cosignBatchWithManifest } from './submission/batch-cosign.js'
 import { awaitBatchOnLedger } from './submission/batch-expiry.js'
 import { proposeBatchIntent } from './submission/batch-flow.js'
+import { readConfidentialBalance } from './submission/confidential-balance.js'
 import {
   checkConfidentialOperation,
   provisionConfidentialKey,
@@ -328,24 +331,19 @@ export class RippleCustody implements Custodian, IntentObserver {
   public async submitBatch(
     request: BatchSubmitRequest,
   ): Promise<SubmissionResult> {
-    const { context } = request
     const intentId = await proposeBatchIntent({
       state: this.state,
       request,
-      accountId: this.requireAccountId(context.account),
+      accountId: this.requireAccountId(request.context.account),
       confidentialAccount: (account) => this.confidentialAccount(account),
     })
-    const { executed, onChain } = await awaitBatchOnLedger(
-      this.state,
-      intentId,
-      request,
-    )
+    const landed = await awaitBatchOnLedger(this.state, intentId, request)
     return {
       source: 'custody',
-      response: executed,
+      response: landed.executed,
       intent: undefined,
       intentId,
-      txHash: onChain.txHash,
+      txHash: landed.onChain.txHash,
     }
   }
 
@@ -425,6 +423,28 @@ export class RippleCustody implements Custodian, IntentObserver {
    */
   public async provisionConfidentialKey(account: Account): Promise<string> {
     return provisionConfidentialKey(this.confidentialAccount(account))
+  }
+
+  /**
+   * What a confidential balance of one of this custodian's accounts decrypts
+   * to. Custody reports the spendable balance with the account's other
+   * balances, where it can trail the ledger by a few seconds, and decrypts
+   * the inbox on request.
+   *
+   * @param request - The account and the token.
+   * @returns The amounts in base units. The spendable balance is left out
+   * when Custody tracks no confidential balance of the token, and the inbox
+   * when the instance does not offer its decryption to this API user.
+   * @throws {@link SimpleXRPLError} if the inbox decryption fails, or does
+   * not finish within `defaultTimeoutMs`.
+   */
+  public async readConfidentialBalance(
+    request: ConfidentialBalanceRequest,
+  ): Promise<ConfidentialBalanceAmounts> {
+    return readConfidentialBalance(
+      this.confidentialAccount(request.account),
+      request.mptIssuanceID,
+    )
   }
 
   /**

@@ -7,6 +7,8 @@ export type {
   BatchSignRequest,
   BatchSubmitRequest,
   BoundPartyRef,
+  ConfidentialBalanceAmounts,
+  ConfidentialBalanceRequest,
   ConfidentialOperation,
   ConfidentialPlacement,
   ConfidentialSubmission,

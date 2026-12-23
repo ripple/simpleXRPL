@@ -5,6 +5,10 @@ import {
   IntentValidationError,
   SignerCapabilityError,
 } from '../../../src/index.js'
+import type {
+  ConfidentialBalanceAmounts,
+  ConfidentialBalanceRequest,
+} from '../../../src/index.js'
 import { failureOf } from '../batch/batch-fixture.js'
 
 import { setConfidentialBalance } from './confidential-fixture.js'
@@ -17,6 +21,7 @@ import {
   makeCustodialIssuer,
   setCustodialBalance,
 } from './custodial-fixture.js'
+import type { CustodialWorld } from './custodial-fixture.js'
 
 describe('confidential writes for an account whose signer holds the key', () => {
   it('hands a conversion to the signer, with no key and no proof', async () => {
@@ -494,6 +499,105 @@ describe('reading the confidential balance of an account whose signer holds the 
     expect(balance.data?.inbox).toBeUndefined()
     // The issuer's key is bound on this client, so its copy of the total reads.
     expect(balance.data).toMatchObject({ total: '700', decryptedAs: 'issuer' })
+  })
+
+  /**
+   * Have the signer report what the balance decrypts to, as a backend that
+   * keeps the key can.
+   *
+   * @param world - The world.
+   * @param amounts - What it reports.
+   * @returns Every request the signer is then asked.
+   */
+  function reportBalance(
+    world: CustodialWorld,
+    amounts: ConfidentialBalanceAmounts,
+  ): ConfidentialBalanceRequest[] {
+    const asked: ConfidentialBalanceRequest[] = []
+    Object.assign(world.signer, {
+      async readConfidentialBalance(
+        request: ConfidentialBalanceRequest,
+      ): Promise<ConfidentialBalanceAmounts> {
+        asked.push(request)
+        return amounts
+      },
+    })
+    return asked
+  }
+
+  it('returns what the signer reports as the holder’s own view', async () => {
+    const world = await custodialWorld()
+    await setCustodialBalance(world)
+    const asked = reportBalance(world, {
+      spending: BigInt(500),
+      inbox: BigInt(200),
+    })
+
+    const balance = await world.client.token.retrieveConfidentialBalance({
+      mptIssuanceId: world.mptIssuanceId,
+      holder: world.custodial,
+    })
+
+    // The holder's view wins over the issuer's copy of the total.
+    expect(balance.data).toMatchObject({
+      spending: '500',
+      inbox: '200',
+      total: '700',
+      decryptedAs: 'holder',
+      holderEncryptionKey: SIGNER_KEY,
+    })
+    expect(balance.data?.raw.spending).toEqual(expect.any(String))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toMatchObject({
+      account: { address: world.custodial },
+      mptIssuanceID: world.mptIssuanceId,
+    })
+  })
+
+  it('leaves the total out when the signer reports only part of the balance', async () => {
+    const world = await custodialWorld()
+    await setCustodialBalance(world)
+    reportBalance(world, { spending: BigInt(500) })
+
+    const balance = await world.client.token.retrieveConfidentialBalance({
+      mptIssuanceId: world.mptIssuanceId,
+      holder: world.custodial,
+    })
+
+    expect(balance.data).toMatchObject({
+      spending: '500',
+      decryptedAs: 'holder',
+    })
+    expect(balance.data?.inbox).toBeUndefined()
+    expect(balance.data?.total).toBeUndefined()
+  })
+
+  it('reads with a key bound here when the signer reports nothing', async () => {
+    const world = await custodialWorld()
+    await setCustodialBalance(world)
+    reportBalance(world, {})
+
+    const balance = await world.client.token.retrieveConfidentialBalance({
+      mptIssuanceId: world.mptIssuanceId,
+      holder: world.custodial,
+    })
+
+    expect(balance.data).toMatchObject({ total: '700', decryptedAs: 'issuer' })
+    expect(balance.data?.spending).toBeUndefined()
+  })
+
+  it('does not ask the signer about a holding with no confidential balance', async () => {
+    const world = await custodialWorld()
+    const asked = reportBalance(world, { spending: BigInt(1) })
+
+    const balance = await world.client.token.retrieveConfidentialBalance({
+      mptIssuanceId: world.mptIssuanceId,
+      holder: world.custodial,
+    })
+
+    expect(asked).toHaveLength(0)
+    expect(balance.data?.spending).toBeUndefined()
+    expect(balance.data?.decryptedAs).toBeUndefined()
   })
 })
 
