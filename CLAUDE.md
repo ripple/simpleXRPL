@@ -88,6 +88,11 @@ sharing `jest.config.base.cjs`):
   sandbox tests belong here, not in `test/integration/`** — even when the suite
   also round-trips through the testnet, as the Palisade and AWS KMS ones do.
   - Named `<backend>.contract.test.ts`.
+  - The suites share one set of custodian accounts with CI and with every
+    other local run, and two runs at once take each other's sequence numbers.
+    Before a local run, check that no `contract-tests` job is running
+    (`gh run list --branch main --limit 3`), and that nobody else is running
+    the tier locally.
   - A suite whose tests build on each other opts into
     `helpers/chained-blocks-environment.cjs` with a `@jest-environment`
     docblock: a failed test then skips the rest of its `describe` block.
