@@ -4,7 +4,10 @@ import {
   Secp256k1Service,
   Secp256r1Service,
 } from '../../../src/custodians/ripple/auth/algorithms/ecdsa.service.js'
-import { Ed25519Service } from '../../../src/custodians/ripple/auth/algorithms/ed25519.service.js'
+import {
+  Ed25519Service,
+  encodeEd25519Signature,
+} from '../../../src/custodians/ripple/auth/algorithms/ed25519.service.js'
 import { CustodyAuthError } from '../../../src/errors.js'
 
 import { generateTestKey } from './test-utils.js'
@@ -13,7 +16,8 @@ const HIGH_BIT_TEST_ITERATIONS = 100
 
 /**
  * Decode a DER `30 len 02 rLen <r> 02 sLen <s>` signature back to the raw
- * 64-byte (r || s) signature, enforcing DER's leading-zero pad-byte rule.
+ * 64-byte (r || s) signature, as a strict DER reader does: each INTEGER must be
+ * in its shortest form, and nothing may follow the two of them.
  *
  * @param derBase64 - The base64-encoded DER signature.
  * @returns The raw 64-byte signature.
@@ -33,24 +37,23 @@ function decodeDerToRaw(derBase64: string): Buffer {
     const start = offset + 2
     const bytes = der.subarray(start, start + len)
     offset = start + len
-    // Each half is exactly 32 raw bytes, optionally prefixed with one 0x00
-    // pad byte when the raw high bit is set — any other length is malformed.
-    if (len === 33) {
-      if (bytes[0] !== 0x00 || bytes[1] < 0x80) {
-        throw new Error('33-byte INTEGER missing a correct 0x00 pad byte')
-      }
-      return Buffer.from(bytes.subarray(1))
+    if (len === 0 || len > 33 || bytes.length !== len) {
+      throw new Error(`unexpected INTEGER length ${len}`)
     }
-    if (len === 32) {
-      if (bytes[0] >= 0x80) {
-        throw new Error('high-bit INTEGER missing required 0x00 pad')
-      }
-      return Buffer.from(bytes)
+    if (bytes[0] >= 0x80) {
+      throw new Error('high-bit INTEGER missing required 0x00 pad')
     }
-    throw new Error(`unexpected INTEGER length ${len}`)
+    // A leading zero byte is only allowed as the pad before a high bit.
+    if (len > 1 && bytes[0] === 0x00 && bytes[1] < 0x80) {
+      throw new Error('malformed integer: not in its shortest form')
+    }
+    return Buffer.from(bytes[0] === 0x00 ? bytes.subarray(1) : bytes)
   }
   const rInt = readInt()
   const sInt = readInt()
+  if (der[1] !== der.length - 2 || offset !== der.length) {
+    throw new Error('SEQUENCE length does not match its content')
+  }
   const pad32 = (buf: Buffer): Buffer =>
     Buffer.concat([Buffer.alloc(32 - buf.length), buf])
   return Buffer.concat([pad32(rInt), pad32(sInt)])
@@ -150,6 +153,93 @@ describe('Ed25519 signer', () => {
       const decoded = decodeDerToRaw(svc.sign(key, message))
       const raw = nodeSign(null, Buffer.from(message), key)
       expect(decoded.equals(raw)).toBe(true)
+    }
+  })
+})
+
+describe('Ed25519 signature wrapping', () => {
+  /**
+   * A 32-byte half that starts with the given bytes and is 0x11 after them.
+   *
+   * @param leading - The first bytes, as hex.
+   * @returns The half, as hex.
+   */
+  function halfStarting(leading: string): string {
+    return leading + '11'.repeat(32 - leading.length / 2)
+  }
+
+  /**
+   * Wrap a raw signature made of two halves.
+   *
+   * @param rHex - The first half, as hex.
+   * @param sHex - The second half, as hex.
+   * @returns The DER encoding, as hex.
+   */
+  function wrap(rHex: string, sHex: string): string {
+    const raw = Buffer.from(rHex + sHex, 'hex')
+    return Buffer.from(encodeEd25519Signature(raw), 'base64').toString('hex')
+  }
+
+  const PLAIN = halfStarting('11')
+  const PLAIN_DER = `0220${PLAIN}`
+
+  it('writes a half with no leading zero and no high bit as it is', () => {
+    expect(wrap(PLAIN, PLAIN)).toBe(`3044${PLAIN_DER}${PLAIN_DER}`)
+  })
+
+  it('pads a half whose high bit is set', () => {
+    const high = halfStarting('80')
+    expect(wrap(high, PLAIN)).toBe(`30450221${`00${high}`}${PLAIN_DER}`)
+    expect(wrap(PLAIN, high)).toBe(`3045${PLAIN_DER}0221${`00${high}`}`)
+  })
+
+  // Custody rejects a leading zero byte that is not that pad as a malformed
+  // integer; about one signature in 256 has one.
+  it.each([
+    { name: 'one zero byte', half: halfStarting('004c'), seq: '43', int: '1f' },
+    {
+      name: 'two zero bytes',
+      half: halfStarting('00007f'),
+      seq: '42',
+      int: '1e',
+    },
+  ])('drops $name from the front of either half', ({ half, seq, int }) => {
+    const shortest = `02${int}${half.replace(/^(?:00)+/u, '')}`
+    expect(wrap(half, PLAIN)).toBe(`30${seq}${shortest}${PLAIN_DER}`)
+    expect(wrap(PLAIN, half)).toBe(`30${seq}${PLAIN_DER}${shortest}`)
+  })
+
+  it('keeps the zero byte a high bit after it still needs', () => {
+    const half = halfStarting('0080')
+    expect(wrap(half, PLAIN)).toBe(`30440220${half}${PLAIN_DER}`)
+    const twoZeros = halfStarting('000080')
+    expect(wrap(twoZeros, PLAIN)).toBe(
+      `3043021f${twoZeros.slice(2)}${PLAIN_DER}`,
+    )
+  })
+
+  it('writes a half that is all zeros as a single zero byte', () => {
+    expect(wrap('00'.repeat(32), PLAIN)).toBe(`3025020100${PLAIN_DER}`)
+  })
+
+  it('gives a strict DER reader back the signature it was given', () => {
+    const halves = [
+      PLAIN,
+      halfStarting('80'),
+      halfStarting('ff'),
+      halfStarting('004c'),
+      halfStarting('0080'),
+      halfStarting('00007f'),
+      halfStarting('000080'),
+      '00'.repeat(32),
+    ]
+    for (const rHex of halves) {
+      for (const sHex of halves) {
+        const raw = Buffer.from(rHex + sHex, 'hex')
+        expect(decodeDerToRaw(encodeEd25519Signature(raw)).equals(raw)).toBe(
+          true,
+        )
+      }
     }
   })
 })

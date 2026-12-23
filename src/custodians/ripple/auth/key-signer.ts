@@ -18,6 +18,73 @@ const ED25519_SIGNATURE_BYTES = 64
 /** The first byte of a DER `SEQUENCE`, which every DER ECDSA signature is. */
 const DER_SEQUENCE = 0x30
 
+/** The first byte of a DER `INTEGER`: each of a signature's two numbers. */
+const DER_INTEGER = 0x02
+
+/** A DER length byte from this value up is not the length itself. */
+const DER_LONG_FORM = 0x80
+
+/** The DER length byte that says the length follows in one more byte. */
+const DER_ONE_LENGTH_BYTE = 0x81
+
+/** The size of a `SEQUENCE` header whose length takes a byte of its own. */
+const DER_LONG_HEADER_BYTES = 3
+
+/**
+ * Where the contents of a DER `SEQUENCE` start, when the sequence fills the
+ * buffer exactly.
+ *
+ * @param bytes - The bytes.
+ * @returns The offset of the contents, or `undefined` if the bytes are not
+ * one such sequence.
+ */
+function derSequenceStart(bytes: Uint8Array): number | undefined {
+  if (bytes[0] !== DER_SEQUENCE) {
+    return undefined
+  }
+  // A signature over a large curve is longer than one length byte can say.
+  const long = bytes[1] === DER_ONE_LENGTH_BYTE
+  const length = long ? bytes[2] : bytes[1]
+  const start = long ? DER_LONG_HEADER_BYTES : 2
+  if (!long && length >= DER_LONG_FORM) {
+    return undefined
+  }
+  return start + length === bytes.length ? start : undefined
+}
+
+/**
+ * Step over a DER `INTEGER`.
+ *
+ * @param bytes - The bytes.
+ * @param offset - Where the integer should start.
+ * @returns The offset after it, or `undefined` if there is no integer there.
+ */
+function afterDerInteger(
+  bytes: Uint8Array,
+  offset: number,
+): number | undefined {
+  const size = bytes[offset + 1]
+  const isInteger =
+    bytes[offset] === DER_INTEGER && size > 0 && size < DER_LONG_FORM
+  return isInteger ? offset + 2 + size : undefined
+}
+
+/**
+ * Whether bytes have the layout of a DER ECDSA signature: a `SEQUENCE` of
+ * exactly two `INTEGER`s that fills the buffer. The first byte alone is not
+ * enough: a raw r‖s signature starts with the `SEQUENCE` byte once in 256.
+ *
+ * @param signature - The signature bytes.
+ * @returns `true` if they are laid out as a DER signature.
+ */
+function isDerSignature(signature: Uint8Array): boolean {
+  let offset = derSequenceStart(signature)
+  for (let integer = 0; offset !== undefined && integer < 2; integer += 1) {
+    offset = afterDerInteger(signature, offset)
+  }
+  return offset === signature.length
+}
+
 /**
  * Signs messages with the Custody API user's key, whichever way it is held.
  * Both the login challenge and intent signing go through this, so the two can
@@ -279,7 +346,7 @@ export class PortKeySigner implements CustodyKeySigner {
           'signature; expected the raw 64 bytes.',
       )
     }
-    if (this.algorithm !== 'ed25519' && signature[0] !== DER_SEQUENCE) {
+    if (this.algorithm !== 'ed25519' && !isDerSignature(signature)) {
       throw new CustodyAuthError(
         `The Custody signer returned a ${this.algorithm} signature that is ` +
           'not DER-encoded.',
