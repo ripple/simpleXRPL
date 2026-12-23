@@ -83,6 +83,10 @@ const OUTSIDE_HOLDER_FUNDING_XRP = '13'
 const BUDGET_POLLS = 20
 const BUDGET_POLL_MS = 3_000
 
+// A read of a Custody account's confidential balance has Custody decrypt the
+// inbox, which takes several seconds, so it is repeated only a few times.
+const CUSTODY_BALANCE_READS = 6
+
 const HASH = /^[0-9A-F]{64}$/u
 const CONFIDENTIAL_KEY = /^0[23][0-9A-F]{64}$/u
 
@@ -320,6 +324,35 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
     return { asset: mpt(mptIssuanceId, 0), value }
   }
 
+  /**
+   * Check what Custody reports of the recipient's confidential balance. Its
+   * own record of the spendable part can trail the ledger, so the read is
+   * repeated until it shows the amounts or runs out of tries.
+   *
+   * @param expected - The amounts, in base units.
+   */
+  async function expectCustodyBalance(
+    expected: Record<'spending' | 'inbox' | 'total', string>,
+  ): Promise<void> {
+    let data: unknown
+    for (let attempt = 0; attempt < CUSTODY_BALANCE_READS; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- sequential polling
+      const balance = await client.token.retrieveConfidentialBalance({
+        mptIssuanceId,
+        holder: RECIPIENT,
+      })
+      ;({ data } = balance)
+      if (balance.data?.spending === expected.spending) {
+        break
+      }
+      // eslint-disable-next-line no-await-in-loop -- sequential polling
+      await new Promise((resolve) => {
+        setTimeout(resolve, BUDGET_POLL_MS)
+      })
+    }
+    expect(data).toMatchObject({ ...expected, decryptedAs: 'holder' })
+  }
+
   beforeAll(async () => {
     custody = await RippleCustody.fromEnv({
       primary: PRIMARY,
@@ -436,9 +469,16 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
         holder: RECIPIENT,
       })
       expect(balance.data?.holderEncryptionKey).toBe(custodyKeys.get(RECIPIENT))
-      // The ciphertexts are public; the amounts need the key Custody keeps.
       expect(balance.data?.raw.inbox).toEqual(expect.any(String))
-      expect(balance.data?.spending).toBeUndefined()
+      // Custody keeps the key, so it reports the amounts: a conversion lands
+      // in the inbox, which it decrypts on request.
+      expect(balance.data).toMatchObject({
+        inbox: '600',
+        decryptedAs: 'holder',
+      })
+      // Nothing is spendable yet. Custody may not track the token's
+      // confidential balances this soon, and then reports no figure.
+      expect(['0', undefined]).toContain(balance.data?.spending)
     },
     CONFIDENTIAL_TEST_TIMEOUT_MS,
   )
@@ -463,6 +503,8 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
         inbox: '250',
         decryptedAs: 'holder',
       })
+      // The merge moved the 600 to the spendable balance, less what was sent.
+      await expectCustodyBalance({ spending: '350', inbox: '0', total: '350' })
     },
     CONFIDENTIAL_TEST_TIMEOUT_MS,
   )
@@ -488,6 +530,7 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
         holder: RECIPIENT,
       })
       expect(after.data?.version).toBeGreaterThan(before.data?.version ?? 0)
+      await expectCustodyBalance({ spending: '250', inbox: '0', total: '250' })
     },
     CONFIDENTIAL_TEST_TIMEOUT_MS,
   )
