@@ -191,7 +191,8 @@ export interface TokenConfidentialBalanceData {
   readonly inbox?: string
   /**
    * Spendable plus inbox. `undefined` when this client holds none of the
-   * keys the balance is encrypted under.
+   * keys the balance is encrypted under, or the holder's signer reported
+   * only one of the two.
    */
   readonly total?: string
   /** How many times the spendable balance has changed. */
