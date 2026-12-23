@@ -247,6 +247,24 @@ describe('PortKeySigner', () => {
       )
     })
 
+    // A raw signature is 64 arbitrary bytes, so some start like DER does.
+    it.each([
+      ['starts with the DER sequence byte', [0x30]],
+      ['also states its own length', [0x30, 62]],
+      ['also opens with an integer', [0x30, 62, 0x02, 0x20]],
+    ])('when a raw r‖s signature %s', async (_case, prefix) => {
+      const raw = new Uint8Array(64).fill(0x11)
+      raw.set(prefix)
+      const signer = await PortKeySigner.create({
+        ...hsmPort('secp256k1', generateTestKey('secp256k1')),
+        sign: async () => raw,
+      })
+
+      await expect(signer.sign(INTENT, 'intent')).rejects.toThrow(
+        /secp256k1 signature that is not DER-encoded/u,
+      )
+    })
+
     it('when the signature is from another key', async () => {
       const signer = await PortKeySigner.create({
         ...hsmPort('ed25519', generateTestKey('ed25519')),
