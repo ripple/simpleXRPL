@@ -8,6 +8,7 @@ import type {
   ConfidentialBalanceAmounts,
   ConfidentialBalanceRequest,
   ConfidentialOperation,
+  ConfidentialPlacement,
   ConfidentialSubmission,
   ConfidentialSubmitRequest,
   Custodian,
@@ -330,23 +331,19 @@ export class RippleCustody implements Custodian, IntentObserver {
   public async submitBatch(
     request: BatchSubmitRequest,
   ): Promise<SubmissionResult> {
-    const { context } = request
     const intentId = await proposeBatchIntent({
       state: this.state,
       request,
-      accountId: this.requireAccountId(context.account),
+      accountId: this.requireAccountId(request.context.account),
+      confidentialAccount: (account) => this.confidentialAccount(account),
     })
-    const { executed, onChain } = await awaitBatchOnLedger(
-      this.state,
-      intentId,
-      request,
-    )
+    const landed = await awaitBatchOnLedger(this.state, intentId, request)
     return {
       source: 'custody',
-      response: executed,
+      response: landed.executed,
       intent: undefined,
       intentId,
-      txHash: onChain.txHash,
+      txHash: landed.onChain.txHash,
     }
   }
 
@@ -381,15 +378,20 @@ export class RippleCustody implements Custodian, IntentObserver {
   /**
    * Refuse a confidential operation this instance cannot take, or that sets
    * something Custody's operation cannot carry, without sending anything.
+   * Inside a Batch only a transfer is carried.
    *
    * @param operation - The operation.
+   * @param placement - Where the operation is going; on its own when omitted.
    * @throws {@link UnsupportedInVersionError} if the instance has no such
-   * operation.
+   * operation, or cannot carry it inside a Batch.
    * @throws {@link SignerCapabilityError} if Custody's operation cannot
-   * carry one of its settings.
+   * carry one of its settings, or the operation cannot go in a Batch.
    */
-  public checkConfidential(operation: ConfidentialOperation): void {
-    checkConfidentialOperation(this.state, operation)
+  public checkConfidential(
+    operation: ConfidentialOperation,
+    placement?: ConfidentialPlacement,
+  ): void {
+    checkConfidentialOperation(this.state, operation, placement)
   }
 
   /**

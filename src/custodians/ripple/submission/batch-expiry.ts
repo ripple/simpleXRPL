@@ -128,6 +128,30 @@ export async function assertBatchCanStillLand(
   }
 }
 
+/** How many ledgers a co-signed Batch stays submittable for; autofill's own margin. */
+const EXPIRY_LEDGERS = 20
+
+/**
+ * The last ledger a Batch proposed now may land in.
+ *
+ * @param ledger - The ledger connection.
+ * @returns The current ledger index plus the usual margin, or `undefined`
+ * (keeping the autofilled expiry) when the ledger does not say.
+ */
+export async function freshExpiry(
+  ledger: LedgerPort,
+): Promise<number | undefined> {
+  try {
+    const response = await ledger.request<{
+      result?: { ledger_current_index?: unknown }
+    }>({ command: 'ledger_current' })
+    const current = response.result?.ledger_current_index
+    return typeof current === 'number' ? current + EXPIRY_LEDGERS : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Wait for a proposed Batch to land. When the wait runs out, a Batch that
  * can no longer land is reported as such.

@@ -1,5 +1,5 @@
 import { MPTokenIssuanceCreateFlags } from 'xrpl'
-import type { Transaction } from 'xrpl'
+import type { ConfidentialMPTSend, Transaction } from 'xrpl'
 
 import type { ConfidentialOperation } from '../../../domain/index.js'
 import { ConfidentialKeyError, SignerCapabilityError } from '../../../errors.js'
@@ -8,6 +8,8 @@ import type { components } from '../../../generated/custody.js'
 import { hasFlag } from './flags.js'
 
 type XrplOperation = components['schemas']['Core_XrplOperation']
+type BatchSendOperation =
+  components['schemas']['Core_BatchInnerOperation_ConfidentialMPTSend']
 type MPTokenIdentifier = components['schemas']['Core_Xrpl_MPTokenIdentifier']
 type StringsMap = components['schemas']['Core_StringsMap']
 
@@ -34,7 +36,7 @@ const CONFIDENTIAL_PUBLIC_KEY_BYTES = 33
  * @returns The same key in base64.
  */
 export function toCustodyPublicKey(hex: string): string {
-  return Buffer.from(hex, 'hex').toString('base64')
+  return toBase64(hex)
 }
 
 /**
@@ -117,6 +119,101 @@ export function toConfidentialOperation(
   }
 }
 
+/** A confidential transfer, as one of the confidential operations. */
+export type ConfidentialSend = Extract<
+  ConfidentialOperation,
+  { operation: 'send' }
+>
+
+/**
+ * Refuse a confidential operation Custody cannot carry inside a Batch. It
+ * takes a transfer there, with a proof computed ahead of the Batch, and none
+ * of the others.
+ *
+ * @param operation - The operation queued for a Batch.
+ * @returns The operation, as a transfer.
+ * @throws {@link SignerCapabilityError} for any other operation.
+ */
+export function assertBatchable(
+  operation: ConfidentialOperation,
+): ConfidentialSend {
+  if (operation.operation !== 'send') {
+    throw new SignerCapabilityError(
+      `Ripple Custody cannot carry ${OPERATION_TYPES[operation.operation]} ` +
+        'inside a Batch: of the confidential operations it takes only a ' +
+        'transfer there. Submit this one on its own.',
+    )
+  }
+  return operation
+}
+
+/**
+ * What a Custody Batch entry states about a confidential transfer besides the
+ * transaction's own fields: the amount in the clear, and the sender's balance
+ * the proof was computed against.
+ */
+export interface BatchSendDetail {
+  /** The amount, in the token's base units. */
+  readonly amount: bigint
+
+  /** The sender's encrypted spendable balance behind the proof, in hex. */
+  readonly senderEncryptedBalance: string
+
+  /** That balance's version. */
+  readonly senderEncryptedBalanceVersion: number
+}
+
+/**
+ * A ledger field's bytes as Custody's operation carries them: base64, where
+ * the ledger uses hex.
+ *
+ * @param hex - The bytes in hex.
+ * @returns The same bytes in base64.
+ */
+function toBase64(hex: string): string {
+  return Buffer.from(hex, 'hex').toString('base64')
+}
+
+/**
+ * Map a confidential transfer that is already built, proof included, to the
+ * operation of a Custody Batch entry. Custody rebuilds the inner transaction
+ * from these fields, so every one the transaction carries is passed on.
+ *
+ * @param inner - The inner transaction.
+ * @param detail - The amount, and the balance behind the proof.
+ * @returns The Custody inner operation.
+ */
+export function toBatchSendOperation(
+  inner: ConfidentialMPTSend,
+  detail: BatchSendDetail,
+): BatchSendOperation {
+  return {
+    type: 'ConfidentialMPTSend',
+    tokenIdentifier: {
+      issuanceId: inner.MPTokenIssuanceID,
+      type: 'MPTokenIssuanceId',
+    },
+    destination: { address: inner.Destination, type: 'Address' },
+    amount: detail.amount.toString(),
+    // Hex, unlike the fields below: the entry states this one as the ledger
+    // does, and only `cryptographicFields` is base64.
+    senderEncryptedBalance: detail.senderEncryptedBalance,
+    senderEncryptedBalanceVersion: detail.senderEncryptedBalanceVersion,
+    cryptographicFields: {
+      type: 'Send',
+      senderEncryptedAmount: toBase64(inner.SenderEncryptedAmount),
+      destinationEncryptedAmount: toBase64(inner.DestinationEncryptedAmount),
+      issuerEncryptedAmount: toBase64(inner.IssuerEncryptedAmount),
+      balanceCommitment: toBase64(inner.BalanceCommitment),
+      amountCommitment: toBase64(inner.AmountCommitment),
+      zkProof: toBase64(inner.ZKProof),
+      ...(inner.AuditorEncryptedAmount === undefined
+        ? {}
+        : { auditorEncryptedAmount: toBase64(inner.AuditorEncryptedAmount) }),
+    },
+  }
+}
+
 /**
  * Refuse a confidential send carrying a field Custody would leave out of the
  * transaction it builds.
@@ -125,9 +222,7 @@ export function toConfidentialOperation(
  * @throws {@link SignerCapabilityError} if it sets a destination tag or
  *   credentials.
  */
-function assertSendIsRepresentable(
-  operation: Extract<ConfidentialOperation, { operation: 'send' }>,
-): void {
+function assertSendIsRepresentable(operation: ConfidentialSend): void {
   const unsupported = [
     ['destinationTag', operation.destinationTag],
     ['credentialIDs', operation.credentialIDs],

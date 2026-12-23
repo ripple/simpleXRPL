@@ -415,10 +415,20 @@ export interface BatchSubmitRequest {
   readonly context: SubmissionContext
 
   /**
-   * The custodian references each inner transaction's addresses were resolved
-   * from, index-aligned with the Batch's inner transactions. An entry is
-   * `undefined` when that transaction used none, or when its references belong
-   * to a different custodian than the one submitting.
+   * The Batch's operations in order, given only when some of them are
+   * confidential token operations the backend builds itself, with a key it
+   * holds. Each entry is one of `batch`'s inner transactions or such an
+   * operation; `batch` then holds just the inner transactions, in the same
+   * relative order, and is not the whole Batch.
+   */
+  readonly operations?: readonly BatchRequestOperation[]
+
+  /**
+   * The custodian references each operation's addresses were resolved from,
+   * index-aligned with the Batch's operations (`operations` when given, else
+   * `batch`'s inner transactions). An entry is `undefined` when that
+   * operation used none, or when its references belong to a different
+   * custodian than the one submitting.
    */
   readonly partyRefs?: ReadonlyArray<PartyRefs | undefined>
 }
@@ -439,6 +449,35 @@ type WithoutKeypair<T> = T extends unknown
  * on the client, the backend for a key it keeps itself.
  */
 export type ConfidentialOperation = WithoutKeypair<ConfidentialBatchOperation>
+
+/**
+ * A confidential token operation left for a backend to build inside a Batch,
+ * because the backend holds the confidential key of the account it acts as.
+ */
+export interface SignerBuiltOperation {
+  /** The operation; `signerBuilt.account` is the account it acts as. */
+  readonly signerBuilt: ConfidentialOperation
+
+  /**
+   * A ticket of that account for the transaction to use in place of a
+   * sequence number, when the caller supplied one. A backend that needs a
+   * ticket and is given none creates one.
+   */
+  readonly ticketSequence?: number
+}
+
+/**
+ * One operation of a Batch a backend builds itself: an inner transaction, or
+ * a confidential token operation of an account whose key the backend holds.
+ */
+export type BatchRequestOperation =
+  Batch['RawTransactions'][number]['RawTransaction'] | SignerBuiltOperation
+
+/** Where a confidential operation is about to go. */
+export interface ConfidentialPlacement {
+  /** Whether it is queued for a Batch instead of submitted on its own. */
+  readonly inBatch: boolean
+}
 
 /**
  * A request to carry out one confidential token operation through a backend
@@ -588,10 +627,15 @@ export interface Custodian {
    * Refuse a confidential operation this backend cannot carry out, without
    * sending anything. An operation that runs another transaction ahead of its
    * own (a merge, a lock) is checked with this first, so that transaction is
-   * not spent on an operation that was never going to be accepted. Present
-   * together with {@link Custodian.submitConfidential}.
+   * not spent on an operation that was never going to be accepted. An
+   * operation queued for a Batch is checked against what the backend can
+   * carry inside one. Present together with
+   * {@link Custodian.submitConfidential}.
    */
-  readonly checkConfidential?: (operation: ConfidentialOperation) => void
+  readonly checkConfidential?: (
+    operation: ConfidentialOperation,
+    placement?: ConfidentialPlacement,
+  ) => void
 
   /**
    * The public half of the confidential key this backend holds for one of its

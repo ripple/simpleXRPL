@@ -579,6 +579,80 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
   )
 
   it(
+    'sends a hidden amount inside a Batch, on a ticket created for it',
+    async () => {
+      // Custody computes the proof ahead of the Batch, bound to a ticket of
+      // the sender, which the SDK creates first as no ticket is passed.
+      const result = await client.batch.submit(
+        'allOrNothing',
+        (op) => [
+          op.token.confidentialTransfer({ to: outside, amount: units('10') }),
+          op.xrp.transfer({ to: PRIMARY, amount: '0.000001' }),
+        ],
+        { from: RECIPIENT },
+      )
+
+      expect(result.source).toBe('custody')
+      expect(result.txHash).toMatch(HASH)
+      expect(result.intent.status).toBe('success')
+      expect(result.intent.steps).toMatchObject([
+        {
+          transactionType: 'ConfidentialMPTSend',
+          account: RECIPIENT,
+          result: 'tesSUCCESS',
+          applied: true,
+        },
+        {
+          transactionType: 'Payment',
+          account: RECIPIENT,
+          result: 'tesSUCCESS',
+          applied: true,
+        },
+      ])
+      // The transfer used the ticket, so none is left on the account.
+      const ledger = new Client(XRPLD_URL)
+      await ledger.connect()
+      try {
+        const { result: landed } = await ledger.request({
+          command: 'tx',
+          transaction: result.intent.steps[0].hash,
+        })
+        expect(landed.tx_json).toMatchObject({ Sequence: 0 })
+        expect(landed.tx_json.TicketSequence).toEqual(expect.any(Number))
+      } finally {
+        await ledger.disconnect()
+      }
+      // The first transfer's 250 is still in the receiver's inbox.
+      const received = await client.token.retrieveConfidentialBalance({
+        mptIssuanceId,
+        holder: outside,
+      })
+      expect(received.data).toMatchObject({
+        inbox: '260',
+        decryptedAs: 'holder',
+      })
+    },
+    CONFIDENTIAL_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'refuses the other confidential operations inside a Batch',
+    async () => {
+      await expect(
+        client.batch.submit(
+          'allOrNothing',
+          (op) => [
+            op.token.convertToPublic({ amount: units('1') }),
+            op.xrp.transfer({ to: PRIMARY, amount: '0.000001' }),
+          ],
+          { from: RECIPIENT },
+        ),
+      ).rejects.toThrow(SignerCapabilityError)
+    },
+    LIVE_TIMEOUT_MS,
+  )
+
+  it(
     'locks the holder and claws its confidential balance back as the issuer',
     async () => {
       const clawed = await client.token.confidentialClawback({
@@ -589,8 +663,8 @@ describeDevbox('Ripple Custody confidential MPT (contract)', () => {
       expect(clawed.source).toBe('custody')
       expect(clawed.txHash).toMatch(HASH)
       expect(clawed.intent.lockTxHash).toMatch(HASH)
-      // 600 converted, 250 sent, 100 and 50 converted back.
-      expect(clawed.intent.amount).toBe('200')
+      // 600 converted, 250 and 10 sent, 100 and 50 converted back.
+      expect(clawed.intent.amount).toBe('190')
     },
     CONFIDENTIAL_TEST_TIMEOUT_MS,
   )

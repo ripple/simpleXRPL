@@ -3,16 +3,19 @@ import type { Transaction, TxResponse } from 'xrpl'
 import type {
   Account,
   ConfidentialOperation,
+  ConfidentialPlacement,
   ConfidentialSubmission,
   ConfidentialSubmitRequest,
 } from '../../../domain/index.js'
 import { ConfidentialKeyError } from '../../../errors.js'
+import { CUSTODY_ROUTES } from '../../../generated/custody-routes.js'
 import { uuidV7 } from '../../../ids/index.js'
 import type { PollSchedule } from '../../poll-schedule.js'
 import { pollDelayMs, sleep } from '../../poll-schedule.js'
 import type { CustodyApi } from '../api.js'
 import type { RippleCustodyState } from '../construction.js'
 import {
+  assertBatchable,
   confidentialCustomProperties,
   confidentialOperationType,
   fromCustodyPublicKey,
@@ -91,19 +94,30 @@ function landedTransaction(landed: TxResponse): Transaction | undefined {
 /**
  * Check, without sending anything, that the instance can take a confidential
  * operation and that Custody's operation can carry everything it sets.
+ * Inside a Batch only a transfer is carried, on an instance that computes its
+ * proof ahead of the Batch.
  *
  * @param state - The custodian's construction state.
  * @param operation - The operation.
+ * @param placement - Where the operation is going; on its own when omitted.
  * @returns The operation in Custody's terms.
  * @throws {@link UnsupportedInVersionError} if the instance has no such
- * operation.
+ * operation, or cannot carry it inside a Batch.
  * @throws {@link SignerCapabilityError} if the operation sets something
- * Custody's operation cannot carry.
+ * Custody's operation cannot carry, or cannot go in a Batch.
  */
 export function checkConfidentialOperation(
   state: RippleCustodyState,
   operation: ConfidentialOperation,
+  placement?: ConfidentialPlacement,
 ): ReturnType<typeof toConfidentialOperation> {
+  if (placement?.inBatch ?? false) {
+    assertBatchable(operation)
+    const inBatch = `${confidentialOperationType(operation)} inside a Batch`
+    state.versionGuard.assertNativeTransaction('Batch')
+    const route = CUSTODY_ROUTES.initiateParametersCompute
+    state.versionGuard.assertEndpoint(route.method, route.path, inBatch)
+  }
   const sdkMethod = `submitting ${confidentialOperationType(operation)}`
   state.versionGuard.assertIntentType('v0_CreateTransactionOrder', sdkMethod)
   state.versionGuard.assertXrplOperation(

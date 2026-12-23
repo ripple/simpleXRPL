@@ -84,6 +84,14 @@ export interface TokenConfidentialTransferParams {
    * @defaultValue `true`
    */
   readonly mergeFirst?: boolean
+  /**
+   * A ticket of the sending account for the transfer to use in place of a
+   * sequence number. Only for a transfer queued in a Batch from an account
+   * whose signer holds its confidential key (a Ripple Custody account): the
+   * proof is bound to a ticket there, and one is created for the transfer
+   * when none is given. Pass one to reuse tickets the account already has.
+   */
+  readonly ticketSequence?: number
 }
 
 /** Output attached to a {@link Token.confidentialTransfer} result. */

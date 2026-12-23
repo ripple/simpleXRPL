@@ -13,8 +13,10 @@ import type {
 
 import { assertPredictableOrder } from '../confidential/batch-order.js'
 import { isNotABuildFailure } from '../confidential/build.js'
+import { signerHoldsKey } from '../confidential/guards.js'
 import { builderClient } from '../confidential/ledger-state.js'
 import { withKeypair } from '../confidential/submit.js'
+import type { SignerBuiltOperation } from '../domain/index.js'
 import { IntentValidationError, SignerCapabilityError } from '../errors.js'
 import type { LedgerPort } from '../ports/index.js'
 
@@ -62,20 +64,44 @@ export type InnerTransaction =
 /**
  * One operation of a Batch before it is assembled: a built transaction, or a
  * confidential token operation whose transaction can only be built once its
- * place in the Batch is known.
+ * place in the Batch is known, by this client or, when the account's signer
+ * holds the confidential key, by that signer.
  */
-export type BatchInner = InnerTransaction | ConfidentialBatchOperation
+export type BatchInner =
+  InnerTransaction | ConfidentialBatchOperation | SignerBuiltOperation
 
 /**
- * Whether an operation is a confidential one still to be built.
+ * Whether an operation is a confidential one this client still has to build.
  *
  * @param inner - The operation.
- * @returns `true` for a confidential operation.
+ * @returns `true` for a confidential operation with a key held here.
  */
 export function isConfidentialInner(
   inner: BatchInner,
 ): inner is ConfidentialBatchOperation {
   return 'operation' in inner
+}
+
+/**
+ * Whether an operation is a confidential one its account's signer builds.
+ *
+ * @param inner - The operation.
+ * @returns `true` for such an operation.
+ */
+export function isSignerBuiltInner(
+  inner: BatchInner,
+): inner is SignerBuiltOperation {
+  return 'signerBuilt' in inner
+}
+
+/**
+ * Whether an operation is a transaction that is already built.
+ *
+ * @param inner - The operation.
+ * @returns `true` unless it is a confidential operation still to be built.
+ */
+export function isPlainInner(inner: BatchInner): inner is InnerTransaction {
+  return !isConfidentialInner(inner) && !isSignerBuiltInner(inner)
 }
 
 /** Ledger-generated transaction types, which no account can submit. */
@@ -156,16 +182,23 @@ export function toInnerTransaction(transaction: Transaction): InnerTransaction {
 
 /**
  * Turn what a queued operation captured into the Batch's operation: its
- * transaction marked as an inner one, or the confidential operation with the
- * key that will prove it.
+ * transaction marked as an inner one, or the confidential operation, with
+ * the key that will prove it unless the account's signer holds that key.
  *
  * @param captured - What the operation captured.
  * @returns The Batch's operation.
  */
 export function toBatchInner(captured: CapturedOperation): BatchInner {
-  return captured.kind === 'transaction'
-    ? toInnerTransaction(captured.request.transaction)
-    : withKeypair(captured.queued.operation, captured.queued.keypair)
+  if (captured.kind === 'transaction') {
+    return toInnerTransaction(captured.request.transaction)
+  }
+  const { account, operation, keypair, ticketSequence } = captured.queued
+  if (!signerHoldsKey(account)) {
+    return withKeypair(operation, keypair)
+  }
+  return ticketSequence === undefined
+    ? { signerBuilt: operation }
+    : { signerBuilt: operation, ticketSequence }
 }
 
 /**
@@ -206,7 +239,9 @@ export function requiredBatchSigners(
 ): string[] {
   const required = new Set<string>()
   for (const inner of inners) {
-    if (isConfidentialInner(inner)) {
+    if (isSignerBuiltInner(inner)) {
+      required.add(inner.signerBuilt.account)
+    } else if (isConfidentialInner(inner)) {
       required.add(inner.account)
     } else {
       required.add(inner.Delegate ?? inner.Account)
@@ -260,11 +295,12 @@ async function assembleConfidentialBatch(
   ledger: LedgerPort,
   layout: BatchLayout,
 ): Promise<Transaction> {
-  assertPredictableOrder(layout.inners.filter(isConfidentialInner))
+  const inners = builtHere(layout.inners)
+  assertPredictableOrder(inners.filter(isConfidentialInner))
   try {
     return await prepareConfidentialBatch(builderClient(ledger), {
       account: layout.account,
-      inners: Array.from(layout.inners),
+      inners,
       batchFlags: MODE_FLAGS[layout.mode],
       signersCount: layout.signersCount,
     })
@@ -296,28 +332,33 @@ export async function autofillBatch(
   ledger: LedgerPort,
   layout: BatchLayout,
 ): Promise<Transaction> {
-  if (layout.inners.some(isConfidentialInner)) {
+  if (layout.inners.some((inner) => !isPlainInner(inner))) {
     return assembleConfidentialBatch(ledger, layout)
   }
   return ledger.autofill(
-    buildBatch(layout.mode, layout.account, plainInners(layout.inners)),
+    buildBatch(layout.mode, layout.account, layout.inners.filter(isPlainInner)),
     layout.signersCount,
   )
 }
 
 /**
- * The operations of a Batch that carries no confidential ones.
+ * The operations of a Batch this client assembles, which it can only do when
+ * none of them is left to an account's signer to build.
  *
  * @param inners - The Batch's operations.
- * @returns The same operations, as built transactions.
- * @throws {@link SignerCapabilityError} if one is a confidential operation.
+ * @returns The same operations.
+ * @throws {@link SignerCapabilityError} if a signer has to build one.
  */
-export function plainInners(inners: readonly BatchInner[]): InnerTransaction[] {
+export function builtHere(
+  inners: readonly BatchInner[],
+): Array<InnerTransaction | ConfidentialBatchOperation> {
   return inners.map((inner) => {
-    if (isConfidentialInner(inner)) {
+    if (isSignerBuiltInner(inner)) {
+      const { account } = inner.signerBuilt
       throw new SignerCapabilityError(
-        'A confidential token operation can only go in a Batch that an ' +
-          'account held by a local or external (KMS/HSM) signer submits.',
+        `A confidential token operation of ${account} can only go in a ` +
+          'Batch that an account of the same signer submits: that signer ' +
+          'holds the confidential key and builds the transaction.',
       )
     }
     return inner

@@ -99,6 +99,13 @@ export interface QueuedConfidentialOperation {
   readonly account: Account
 
   /**
+   * A ticket of the account for the transaction to use, when the caller
+   * supplied one. Only a signer that builds the transaction inside a Batch
+   * takes one.
+   */
+  readonly ticketSequence?: number
+
+  /**
    * The caller's per-submission options, passed on untouched so whatever
    * handles the operation honours or refuses them: the signer on its own
    * submission, the Batch for an inner transaction, which takes none.
