@@ -30,6 +30,9 @@ export const CUSTODY_AVAILABILITY: {
       {
         official: '1.38+',
       },
+    'DELETE /v1/domains/{}/account/{}/sponsored-domains/{}': {
+      official: '1.45+',
+    },
     'DELETE /v1/domains/{}/channels/{}': {
       official: '1.19+',
       devbox: ['cmpt'],
@@ -629,6 +632,9 @@ export const CUSTODY_AVAILABILITY: {
     },
     'PUT /v1/domains/{}/account/{}/sponsored-accounts/domains/{}/accounts/{}': {
       official: '1.38+',
+    },
+    'PUT /v1/domains/{}/account/{}/sponsored-domains/{}': {
+      official: '1.45+',
     },
     'PUT /v1/domains/{}/accounts/{}/compliance-configuration': {
       official: '1.33+',

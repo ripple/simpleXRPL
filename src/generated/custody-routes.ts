@@ -406,6 +406,10 @@ export const CUSTODY_ROUTES = {
     method: 'POST',
     path: '/v1/domains/{domainId}/account/{entityId}/sponsored-accounts',
   },
+  SponsorListController_addSponsoredDomain: {
+    method: 'PUT',
+    path: '/v1/domains/{domainId}/account/{entityId}/sponsored-domains/{sponsoredDomainId}',
+  },
   SponsorListController_addSponsoredDomains: {
     method: 'POST',
     path: '/v1/domains/{domainId}/account/{entityId}/sponsored-domains',
@@ -421,6 +425,10 @@ export const CUSTODY_ROUTES = {
   SponsorListController_removeSponsoredAccount: {
     method: 'DELETE',
     path: '/v1/domains/{domainId}/account/{entityId}/sponsored-accounts/domains/{sponsoredAccountDomainId}/accounts/{sponsoredAccountId}',
+  },
+  SponsorListController_removeSponsoredDomain: {
+    method: 'DELETE',
+    path: '/v1/domains/{domainId}/account/{entityId}/sponsored-domains/{sponsoredDomainId}',
   },
   SponsorsController_getAccountSponsor: {
     method: 'GET',
