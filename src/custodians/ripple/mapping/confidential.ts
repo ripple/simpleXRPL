@@ -195,6 +195,8 @@ export function toBatchSendOperation(
     },
     destination: { address: inner.Destination, type: 'Address' },
     amount: detail.amount.toString(),
+    // Hex, unlike the fields below: the entry states this one as the ledger
+    // does, and only `cryptographicFields` is base64.
     senderEncryptedBalance: detail.senderEncryptedBalance,
     senderEncryptedBalanceVersion: detail.senderEncryptedBalanceVersion,
     cryptographicFields: {

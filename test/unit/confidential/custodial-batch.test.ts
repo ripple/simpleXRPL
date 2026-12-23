@@ -183,6 +183,32 @@ describe('a Batch submitted by an account whose signer holds its confidential ke
     expect(world.signer.batches).toHaveLength(0)
   })
 
+  // Only the signer can build the operation, so its silence is a refusal.
+  it('refuses an operation of a signer with no check for what it carries in a Batch', async () => {
+    const world = await readyWorld()
+    Object.assign(world.signer, { checkConfidential: undefined })
+
+    const error = await failureOf(
+      world.client.batch.submit(
+        'allOrNothing',
+        (op) => [
+          op.token.confidentialTransfer({
+            to: world.bob,
+            amount: world.amount('3'),
+          }),
+          op.xrp.transfer({ to: world.bob, amount: '1' }),
+        ],
+        { from: world.custodial },
+      ),
+    )
+
+    expect(error).toBeInstanceOf(SignerCapabilityError)
+    expect((error as Error).message).toMatch(
+      /does not take such an operation inside a Batch/u,
+    )
+    expect(world.signer.batches).toHaveLength(0)
+  })
+
   // The signer builds each proof against the balance as it is before the
   // Batch, so a proof for a balance the Batch changes first cannot hold.
   it('refuses a send after a merge of the same balance in one Batch', async () => {

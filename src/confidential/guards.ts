@@ -116,6 +116,35 @@ export function assertSignerCarries(
 }
 
 /**
+ * Have the account's signer say, as an operation is queued for a Batch,
+ * whether it can carry it inside one. A signer that holds the confidential
+ * key has to say so itself: without its word the operation is refused, since
+ * nothing on this client can build it. A signer that leaves the building to
+ * this client has nothing to refuse here.
+ *
+ * @param account - The account the operation acts as.
+ * @param operation - The operation being queued.
+ * @throws {@link SignerCapabilityError} if the signer holds the key and has
+ *   no check to ask.
+ * @throws Whatever the signer refuses the operation with.
+ */
+export function assertSignerCarriesInBatch(
+  account: Account,
+  operation: ConfidentialOperation,
+): void {
+  const { signer, address } = account
+  if (signerHoldsKey(account) && signer.checkConfidential === undefined) {
+    throw new SignerCapabilityError(
+      `A confidential token operation cannot go in a Batch for ${address}: ` +
+        `its ${signer.kind} signer holds the confidential key and does not ` +
+        'take such an operation inside a Batch. Submit the operation on ' +
+        'its own.',
+    )
+  }
+  signer.checkConfidential?.(operation, { inBatch: true })
+}
+
+/**
  * The confidential key an account acts with. Its public half is always
  * known; the keypair only when this client holds the key.
  */

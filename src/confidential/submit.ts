@@ -28,7 +28,7 @@ import {
   buildConvertBack,
   buildSend,
 } from './build.js'
-import { signerHoldsKey } from './guards.js'
+import { assertSignerCarriesInBatch, signerHoldsKey } from './guards.js'
 import {
   extraStepSponsor,
   refuseSponsorInBatch,
@@ -197,6 +197,9 @@ async function submitThroughSigner(
  * @param host - The client the operation runs against.
  * @param queued - The operation, its account and the caller's options.
  * @returns The result, with the transaction when one was submitted.
+ * @throws {@link SignerCapabilityError} for an operation queued for a Batch
+ *   whose account's signer holds the key and has no check for what it can
+ *   carry inside one.
  * @throws Whatever the account's signer refuses the operation with, when it
  *   holds the key and cannot carry the operation inside a Batch.
  */
@@ -209,9 +212,7 @@ export async function submitConfidential(
     refuseSponsorInBatch(queued.options?.sponsor, queued.operation)
     // A signer that holds the key says here, as the operation is queued,
     // whether it can carry it inside a Batch at all.
-    queued.account.signer.checkConfidential?.(queued.operation, {
-      inBatch: true,
-    })
+    assertSignerCarriesInBatch(queued.account, queued.operation)
     return { result: host.captureConfidential(queued) }
   }
   if (custodial) {
