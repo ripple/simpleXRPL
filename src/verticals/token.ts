@@ -630,9 +630,12 @@ export class Token {
    * confidential key bound on this client can read it. No signer required.
    *
    * - The holder's own key reads the spendable balance and the inbox.
+   * - A holder whose signer keeps its confidential key, as Ripple Custody
+   *   does, has the signer report them; an amount it cannot report is
+   *   `undefined`.
    * - The issuer's or the auditor's key reads the total only.
-   * - With none of them bound, the amounts are `undefined`; the ciphertexts
-   *   are still returned under `raw`, to decrypt somewhere else.
+   * - With none of them, the amounts are `undefined`; the ciphertexts are
+   *   still returned under `raw`, to decrypt somewhere else.
    *
    * Decrypting takes longer the more of the token is held confidentially
    * across all holders.

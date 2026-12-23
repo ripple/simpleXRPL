@@ -327,9 +327,22 @@ account's approval policy.
   returned in `intent.amount`. The holder is locked first, as for any signer
   (`lockHolderFirst`), and stays locked if the clawback then fails; unlock
   with `token.unlock`.
-- **Reading balances:** `token.retrieveConfidentialBalance` returns the
-  ciphertexts in `data.raw`. It decrypts nothing for a Custody account, since
-  the key stays in Custody.
+- **Reading balances:** `token.retrieveConfidentialBalance` asks Custody what
+  the balance of one of this client's Custody accounts decrypts to, since the
+  key stays in Custody. The ciphertexts are still returned in `data.raw`.
+  - `data.spending` is the balance Custody keeps for the account under the
+    token's confidential ticker. Custody's record can trail the ledger by a
+    few seconds after a transaction. It is `undefined` when Custody has no
+    confidential ticker for the token.
+  - `data.inbox` is decrypted by Custody on request, which took about eight
+    seconds on the pre-release builds. The public API has no call for it, so
+    this one read uses Custody's internal API. It is `undefined` when the
+    instance does not offer that call to the API user.
+  - `data.total` is set when both are.
+  - The read throws if the decryption fails, or does not finish within
+    `defaultTimeoutMs`.
+  - Another holder's balance stays encrypted, unless its key, the issuer's
+    or the auditor's is bound on the client.
 - **Destinations:** `to` and `holder` take an XRPL address, and a confidential
   transfer can't carry a `destinationTag`.
 - **Timing:** on the pre-release builds a transaction that carries a proof

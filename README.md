@@ -233,6 +233,8 @@ const { data } = await client.token.retrieveConfidentialBalance({
 - **Reading balances:** amounts are in base units. The holder's key reads the
   spendable balance and the inbox; the issuer's or an auditor's key reads only
   the total; with none of them bound, `data.raw` still carries the ciphertexts.
+  For a Ripple Custody account, which keeps its key, Custody reports the
+  amounts (see the [Custody guide](./docs/ripple-custody.md#confidential-mpt-balances)).
   `token.retrieve` and `token.list` report the public parts
   (`canHoldConfidentialBalance`, `confidentialOutstandingAmount`,
   `hasConfidentialBalance`).
