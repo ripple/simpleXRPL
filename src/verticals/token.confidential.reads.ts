@@ -1,4 +1,5 @@
 import { decryptAmount, encryptsZero } from '../confidential/build.js'
+import { signerHeldAccount } from '../confidential/guards.js'
 import type { ConfidentialKeyStore } from '../confidential/keys.js'
 import {
   readHolding,
@@ -112,8 +113,86 @@ async function decryptView(
 }
 
 /**
+ * Ask the holder's signer what the balance decrypts to, when the signer
+ * keeps the holder's confidential key and can report it.
+ *
+ * @param host - The client the read runs against.
+ * @param tokenID - The MPT issuance id.
+ * @param holder - The holder's address.
+ * @returns The amounts the signer reported; empty when the holder is not
+ *   such an account, or its signer reported nothing.
+ */
+async function signerView(
+  host: SubmissionHost,
+  tokenID: string,
+  holder: string,
+): Promise<DecryptedView> {
+  const account = signerHeldAccount(host, holder)
+  const amounts = await account?.signer.readConfidentialBalance?.({
+    account,
+    mptIssuanceID: tokenID,
+  })
+  const { spending, inbox } = amounts ?? {}
+  if (spending === undefined && inbox === undefined) {
+    return {}
+  }
+  return {
+    spending: spending?.toString(),
+    inbox: inbox?.toString(),
+    total:
+      spending === undefined || inbox === undefined
+        ? undefined
+        : (spending + inbox).toString(),
+    decryptedAs: 'holder',
+  }
+}
+
+/** A holding's confidential balance as the ledger has it, and whose it is. */
+interface LedgerBalance {
+  /** The MPT issuance id. */
+  readonly tokenID: string
+  /** The holder's address. */
+  readonly holder: string
+  /** The token's issuance. */
+  readonly issuance: IssuanceNode
+  /** The holder's `MPToken`. */
+  readonly holding: HoldingNode
+}
+
+/**
+ * Work out what can be read of a holding's confidential balance: with the
+ * holder's key bound on this client, else from a signer that keeps that key,
+ * else with the issuer's or the auditor's key.
+ *
+ * @param host - The client the read runs against.
+ * @param balance - The balance as the ledger has it.
+ * @returns The amounts that could be read; empty when none could.
+ */
+async function readableView(
+  host: SubmissionHost,
+  balance: LedgerBalance,
+): Promise<DecryptedView> {
+  const { tokenID, holder, issuance, holding } = balance
+  const keys = host.confidentialKeys
+  const registered = holding.HolderEncryptionKey
+  // Only a balance that exists has anything for a signer to report, and a
+  // key bound here reads it straight off the ledger.
+  if (
+    registered !== undefined &&
+    keys?.findByPublicKey(registered) === undefined
+  ) {
+    const view = await signerView(host, tokenID, holder)
+    if (view.decryptedAs !== undefined) {
+      return view
+    }
+  }
+  return decryptView(keys, issuance, holding)
+}
+
+/**
  * Read a holder's confidential balance of a token and decrypt what the keys
- * bound on this client can see. No signer required.
+ * bound on this client can see, or what the holder's signer reports when it
+ * keeps the key. No signer required for the read itself.
  *
  * @param host - The client the read runs against.
  * @param params - The issuance and the holder (default: the primary account).
@@ -139,7 +218,7 @@ export async function retrieveConfidentialBalance(
     tokenID,
     holder,
     data: {
-      ...(await decryptView(host.confidentialKeys, issuance, holding)),
+      ...(await readableView(host, { tokenID, holder, issuance, holding })),
       version: holding.ConfidentialBalanceVersion ?? 0,
       holderEncryptionKey: holding.HolderEncryptionKey,
       raw: rawCiphertexts(holding),
