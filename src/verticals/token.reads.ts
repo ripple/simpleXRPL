@@ -41,6 +41,7 @@ interface TokenNode {
   /** Present on `account_objects` results; identifies the issuance. */
   readonly mpt_issuance_id?: string
   readonly index?: string
+  readonly Sponsor?: string
 }
 
 /** An `MPToken` (holder record) as returned by `account_objects`. */
@@ -53,6 +54,7 @@ interface HeldTokenNode {
   readonly ConfidentialBalanceVersion?: number
   readonly IssuerEncryptedBalance?: string
   readonly AuditorEncryptedBalance?: string
+  readonly Sponsor?: string
 }
 
 /**
@@ -125,6 +127,7 @@ function shapeIssuance(node: TokenNode, tokenID: string): TokenData {
     confidentialOutstandingAmount: node.ConfidentialOutstandingAmount ?? '0',
     issuerEncryptionKey: node.IssuerEncryptionKey,
     auditorEncryptionKey: node.AuditorEncryptionKey,
+    sponsor: node.Sponsor ?? null,
   }
 }
 
@@ -140,6 +143,7 @@ function shapeHolding(node: HeldTokenNode): TokenListEntry {
   const entry = {
     tokenID: node.MPTokenIssuanceID,
     balance: node.MPTAmount ?? '0',
+    sponsor: node.Sponsor ?? null,
     hasConfidentialBalance: node.HolderEncryptionKey !== undefined,
   }
   if (node.HolderEncryptionKey === undefined) {

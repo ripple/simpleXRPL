@@ -7,8 +7,10 @@ import type {
   LedgerRequest,
   SimpleXRPLClient,
 } from '../../../src/index.js'
+import { entryNotFound } from '../helpers/entry-not-found.js'
 
 const ISSUER = Wallet.generate().classicAddress
+const SPONSOR = Wallet.generate().classicAddress
 // The 40-char hex form of the "TBILL" currency code.
 const TBILL_HEX = '5442494C4C'.padEnd(40, '0')
 
@@ -45,7 +47,24 @@ const LINES: RawLine[] = [
 ]
 
 /**
- * A ledger that answers `account_lines` with `LINES` and records requests.
+ * The `RippleState` of the USD line, with the issuer on the low side and the
+ * queried account's (high) side sponsored.
+ *
+ * @param account - The queried account.
+ * @returns The entry.
+ */
+function usdLine(account: string): Record<string, unknown> {
+  return {
+    LedgerEntryType: 'RippleState',
+    LowLimit: { issuer: ISSUER, currency: 'USD', value: '0' },
+    HighLimit: { issuer: account, currency: 'USD', value: '1000' },
+    HighSponsor: SPONSOR,
+  }
+}
+
+/**
+ * A ledger that answers `account_lines` with `LINES`, and the USD line's
+ * `RippleState` (the only sponsored one), and records requests.
  *
  * @param requests - Captures each ledger request for assertions.
  * @returns The fake ledger.
@@ -59,6 +78,22 @@ function fakeLedger(requests: LedgerRequest[]): LedgerPort {
       requests.push(req)
       if (req.command === 'account_lines') {
         return { result: { lines: LINES } } as unknown as T
+      }
+      if (req.command === 'account_objects' && req.type === 'state') {
+        const account = String(req.account)
+        return {
+          result: { account_objects: [usdLine(account)] },
+        } as unknown as T
+      }
+      if (req.command === 'ledger_entry' && 'ripple_state' in req) {
+        const { accounts, currency } = req.ripple_state as {
+          accounts: [string, string]
+          currency: string
+        }
+        if (currency === 'USD') {
+          return { result: { node: usdLine(accounts[0]) } } as unknown as T
+        }
+        throw entryNotFound()
       }
       return {} as T
     },
@@ -92,9 +127,14 @@ describe('IOU.list', () => {
       noRipple: true,
       frozen: false,
       authorized: true,
+      // The account's own (high) side is sponsored.
+      sponsor: SPONSOR,
+      lowSponsor: null,
+      highSponsor: SPONSOR,
     })
     expect(data[1].currency).toBe('TBILL')
     expect(data[1].frozen).toBe(true)
+    expect(data[1].sponsor).toBeNull()
     expect(ious).toEqual([`USD.${ISSUER}`, `TBILL.${ISSUER}`])
   })
 
@@ -104,10 +144,14 @@ describe('IOU.list', () => {
     const primary = client.primaryAddress()
 
     await client.iou.list()
-    expect(requests[0].account).toBe(primary)
-
     await client.iou.list({ account: 'rExplicit00000000000000000000000000' })
-    expect(requests[1].account).toBe('rExplicit00000000000000000000000000')
+    // Each list reads the lines and, for their sponsors, the line entries.
+    expect(requests.map((request) => String(request.account))).toEqual([
+      primary,
+      primary,
+      'rExplicit00000000000000000000000000',
+      'rExplicit00000000000000000000000000',
+    ])
   })
 })
 
@@ -118,6 +162,7 @@ describe('IOU.retrieve', () => {
     expect(result.iouID).toBe(`USD.${ISSUER}`)
     expect(result.data?.balance).toBe('100')
     expect(result.data?.peer).toBe(ISSUER)
+    expect(result.data?.sponsor).toBe(SPONSOR)
   })
 
   it('returns undefined data when no line matches', async () => {

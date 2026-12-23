@@ -3,10 +3,12 @@ import type { SubmitResponse, Transaction, TxResponse } from 'xrpl'
 
 import { LocalSigner, SimpleXRPL } from '../../../src/index.js'
 import type {
+  Custodian,
   LedgerPort,
   LedgerRequest,
   SimpleXRPLClient,
 } from '../../../src/index.js'
+import { entryNotFound } from '../helpers/entry-not-found.js'
 
 /** A ledger response, as a handler gives it. */
 export type LedgerAnswer = Readonly<Record<string, unknown>> | undefined
@@ -60,11 +62,13 @@ export function budgetEntry(
  * @param options - The handler and the number of local signers.
  * @param options.handler - Answers ledger requests (default: nothing found).
  * @param options.signerCount - How many local signers (default 2).
+ * @param options.extraSigners - Other signers to add after them.
  * @returns The fixture.
  */
 export async function sponsorshipClient(options?: {
   handler?: RequestHandler
   signerCount?: number
+  extraSigners?: readonly Custodian[]
 }): Promise<SponsorshipFixture> {
   const handler = options?.handler ?? ((): LedgerAnswer => undefined)
   const autofilled: SponsorshipFixture['autofilled'] = []
@@ -73,7 +77,22 @@ export async function sponsorshipClient(options?: {
   const ledger: LedgerPort = {
     async autofill(tx, signersCount) {
       autofilled.push({ tx, signersCount })
-      return { ...tx, Sequence: 1, Fee: '12', LastLedgerSequence: 100 }
+      const filled = { ...tx, Sequence: 1, Fee: '12', LastLedgerSequence: 100 }
+      if (filled.TransactionType !== 'Batch') {
+        return filled
+      }
+      // Like xrpld: inner sequences after the outer's, no fee, no key.
+      return {
+        ...filled,
+        RawTransactions: filled.RawTransactions.map((raw, index) => ({
+          RawTransaction: {
+            ...raw.RawTransaction,
+            Sequence: index + 2,
+            Fee: '0',
+            SigningPubKey: '',
+          },
+        })),
+      }
     },
     submit: async (): Promise<SubmitResponse> =>
       ({ result: {} }) as unknown as SubmitResponse,
@@ -87,7 +106,7 @@ export async function sponsorshipClient(options?: {
       requests.push(request)
       const answer = handler(request)
       if (answer === undefined) {
-        throw new Error('entryNotFound')
+        throw entryNotFound()
       }
       return answer as T
     },
@@ -97,9 +116,10 @@ export async function sponsorshipClient(options?: {
   )
   const client = await SimpleXRPL.init({
     xrpldUrl: 'wss://x.invalid',
-    signers: wallets.map((wallet) =>
-      LocalSigner.fromSeed(wallet.seed as string),
-    ),
+    signers: [
+      ...wallets.map((wallet) => LocalSigner.fromSeed(wallet.seed as string)),
+      ...(options?.extraSigners ?? []),
+    ],
     ledger,
   })
   return { client, wallets, autofilled, submitted, requests }

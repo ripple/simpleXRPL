@@ -21,6 +21,10 @@ import {
 import { transactionOrderPayload } from '../mapping/envelope.js'
 import type { TransactionOrderPayload } from '../mapping/envelope.js'
 import { toFeeStrategy } from '../mapping/fee-strategy.js'
+import {
+  SPONSORSHIP_MARKER_OPERATION,
+  sponsorParams,
+} from '../mapping/sponsorship.js'
 
 import { awaitIntentOnLedger } from './await-on-ledger.js'
 import { pollIntentUntilExecuted } from './intent-polling.js'
@@ -133,6 +137,13 @@ function confidentialOrder(
   )
   const customProperties = confidentialCustomProperties(operation)
   const intentId = context.idempotencyKey ?? uuidV7()
+  const { sponsorship } = request
+  if (sponsorship !== undefined) {
+    state.versionGuard.assertXrplOperation(
+      SPONSORSHIP_MARKER_OPERATION,
+      `a sponsored ${confidentialOperationType(operation)}`,
+    )
+  }
   return {
     payload: transactionOrderPayload({
       accountId,
@@ -142,6 +153,10 @@ function confidentialOrder(
       feeStrategy,
       maximumFee,
       customProperties,
+      sponsorship:
+        sponsorship === undefined
+          ? undefined
+          : sponsorParams(sponsorship.sponsor, sponsorship.flags),
     }),
     intentId,
     customProperties,

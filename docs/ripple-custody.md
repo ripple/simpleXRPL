@@ -361,7 +361,15 @@ checked against the version: the ledger decides whether it is valid.
   `sponsor` option on other writes, go out as `v0_CreateTransactionOrder`
   intents, so they pass through the account's approval policy.
   `sponsorship.transfer` and `sponsorship.end` have no Custody operation yet
-  and need `allowRawSigning`.
+  and need `allowRawSigning`. `sponsorship.end` with `fundShortfall` is
+  refused: its Batch would hold a `SponsorshipTransfer`, which a Custody Batch
+  can't carry.
+- **Confidential operations.** A sponsor on a confidential operation whose key
+  Custody holds goes in the order's `sponsorship` parameter, and Custody adds
+  it to the transaction it builds. The sponsor pays the fee only.
+- **Batches.** A sponsored operation in a Batch from a Custody account goes in
+  its entry's `sponsorship` parameter. It must draw on a budget: Custody can't
+  collect a sponsor's signature on the Batch.
 - **Fees.** Custody sets its own fee on the transactions it builds, which can
   be well above the network minimum. A budget's `maxFeeDrops` must leave room
   for it, or the ledger rejects the sponsored write.
@@ -584,6 +592,13 @@ A request that gets no response within its timeout throws a
 it. For an intent proposal, the error carries the `intentId` — check it with
 `api.waitForIntent`, or re-submit with that idempotency key, rather than
 proposing it again under a new one.
+
+A read (`GET`) the gateway did not answer is sent again, up to four more times
+over about seven seconds: when the connection was refused or dropped, or the
+gateway answered 502, 503 or 504. This keeps a wait on an intent or a
+transaction going through a gateway restart, where one lost status check would
+otherwise lose track of a write that goes on to land. A write is never sent
+again this way, since Custody may have acted on it.
 
 A failed dry-run pre-flight throws a `DryRunFailedError`, carrying Custody's full
 `response`.

@@ -160,7 +160,7 @@ function singleCaptured(
     if (options[option] !== undefined) {
       throw new IntentValidationError(
         `${label}: the \`${option}\` option cannot be set on a batched operation. ` +
-          'Only `from` applies to a single operation; the rest belong to the Batch.',
+          'Only `from` and `sponsor` apply to a single operation; the rest belong to the Batch.',
       )
     }
   }

@@ -417,7 +417,197 @@ describe('CustodyHttpClient', () => {
       })
       const client = new CustodyHttpClient({ gatewayUrl: GATEWAY, http, auth })
 
-      await expect(client.get('/v1/thing')).rejects.toBe(failure)
+      await expect(client.post('/v1/orders', {})).rejects.toBe(failure)
+    })
+
+    it('and does not send a timed-out read again', async () => {
+      const { auth } = makeAuth()
+      const http = new FakeHttpPort(timedOut)
+      const client = new CustodyHttpClient({
+        gatewayUrl: GATEWAY,
+        http,
+        auth,
+        readRetryDelaysMs: [0, 0],
+      })
+
+      const error = await failureOf(client.get('/v1/thing'))
+
+      expect(error).toBeInstanceOf(CustodyTimeoutError)
+      expect(http.requests).toHaveLength(1)
+    })
+  })
+
+  describe('sends a read again when the gateway did not answer it', () => {
+    /**
+     * What `fetch` rejects with when the connection is refused or dropped.
+     *
+     * @returns The error.
+     */
+    const refused = (): Error =>
+      new TypeError('fetch failed', {
+        cause: new Error('connect ECONNREFUSED 203.0.113.7:443'),
+      })
+
+    /**
+     * A client that waits no time between attempts.
+     *
+     * @param http - The transport.
+     * @param readRetryDelaysMs - The waits; two further attempts by default.
+     * @returns The client.
+     */
+    const clientOver = (
+      http: FakeHttpPort,
+      readRetryDelaysMs: readonly number[] = [0, 0],
+    ): CustodyHttpClient => {
+      const { auth } = makeAuth()
+      return new CustodyHttpClient({
+        gatewayUrl: GATEWAY,
+        http,
+        auth,
+        readRetryDelaysMs,
+      })
+    }
+
+    it('after a refused or dropped connection', async () => {
+      // Counted here: the fake only counts the calls it answered.
+      let sends = 0
+      const http = new FakeHttpPort(() => {
+        sends += 1
+        if (sends < 3) {
+          throw refused()
+        }
+        return ok({ status: 'Confirmed' })
+      })
+
+      const result = await clientOver(http).get('/v1/transactions', {
+        limit: 1,
+      })
+
+      expect(result).toEqual({ status: 'Confirmed' })
+      expect(http.requests).toHaveLength(3)
+      // The same read each time.
+      expect(new Set(http.requests.map((request) => request.url)).size).toBe(1)
+    })
+
+    it.each([502, 503, 504])(
+      'after a %i from a gateway whose backend is away',
+      async (code) => {
+        const http = new FakeHttpPort((_req, callIndex) => {
+          return callIndex === 0 ? status(code) : ok({ fine: true })
+        })
+
+        expect(await clientOver(http).get('/v1/thing')).toEqual({ fine: true })
+        expect(http.requests).toHaveLength(2)
+      },
+    )
+
+    it('through the typed `invoke` path as well', async () => {
+      let sends = 0
+      const http = new FakeHttpPort(() => {
+        sends += 1
+        if (sends === 1) {
+          throw refused()
+        }
+        return ok({ fine: true })
+      })
+
+      expect(await clientOver(http).invoke('GET', '/v1/thing')).toEqual({
+        fine: true,
+      })
+    })
+
+    it('and reports the failure once the attempts are used up', async () => {
+      const failure = refused()
+      const down = new FakeHttpPort(() => {
+        throw failure
+      })
+      await expect(clientOver(down).get('/v1/thing')).rejects.toBe(failure)
+      expect(down.requests).toHaveLength(3)
+
+      const unavailable = new FakeHttpPort(() => status(503))
+      const error = await failureOf(clientOver(unavailable).get('/v1/thing'))
+      expect(error).toBeInstanceOf(CustodyApiError)
+      expect(error).toMatchObject({ status: 503 })
+      expect(unavailable.requests).toHaveLength(3)
+    })
+
+    it('but sends a read once when given no waits', async () => {
+      const http = new FakeHttpPort(() => {
+        throw refused()
+      })
+
+      await expect(clientOver(http, []).get('/v1/thing')).rejects.toThrow(
+        'fetch failed',
+      )
+      expect(http.requests).toHaveLength(1)
+    })
+
+    it('but never a write, which Custody may have acted on', async () => {
+      const dropped = new FakeHttpPort(() => {
+        throw refused()
+      })
+      await expect(
+        clientOver(dropped).post('/v1/intents', { request: {} }),
+      ).rejects.toThrow('fetch failed')
+      expect(dropped.requests).toHaveLength(1)
+
+      const unavailable = new FakeHttpPort(() => status(503))
+      await expect(
+        clientOver(unavailable).invoke('POST', '/v1/intents', { body: {} }),
+      ).rejects.toBeInstanceOf(CustodyApiError)
+      expect(unavailable.requests).toHaveLength(1)
+    })
+
+    it('and not an answer Custody did give', async () => {
+      const refusedByCustody = new FakeHttpPort(() => status(500))
+      await expect(
+        clientOver(refusedByCustody).get('/v1/thing'),
+      ).rejects.toBeInstanceOf(CustodyApiError)
+      expect(refusedByCustody.requests).toHaveLength(1)
+
+      const missing = new FakeHttpPort(() => status(404))
+      await expect(clientOver(missing).get('/v1/thing')).rejects.toBeInstanceOf(
+        CustodyApiError,
+      )
+      expect(missing.requests).toHaveLength(1)
+    })
+
+    it('with a fresh token when the next attempt is refused as unauthorized', async () => {
+      let sends = 0
+      const http = new FakeHttpPort(() => {
+        sends += 1
+        if (sends === 1) {
+          throw refused()
+        }
+        return sends === 2 ? status(401) : ok({ fine: true })
+      })
+
+      expect(await clientOver(http).get('/v1/thing')).toEqual({ fine: true })
+      expect(http.requests).toHaveLength(3)
+    })
+
+    it('over about seven seconds by default', async () => {
+      jest.useFakeTimers()
+      try {
+        const { auth } = makeAuth()
+        const http = new FakeHttpPort(() => {
+          throw refused()
+        })
+        const client = new CustodyHttpClient({
+          gatewayUrl: GATEWAY,
+          http,
+          auth,
+        })
+        const failed = failureOf(client.get('/v1/thing'))
+
+        await jest.advanceTimersByTimeAsync(7499)
+        expect(http.requests).toHaveLength(4)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(http.requests).toHaveLength(5)
+        expect(await failed).toBeInstanceOf(TypeError)
+      } finally {
+        jest.useRealTimers()
+      }
     })
   })
 

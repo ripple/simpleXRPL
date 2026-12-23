@@ -28,8 +28,9 @@ const NONE = 0n
  */
 export interface SponsorRequest extends SponsorOption {
   /**
-   * The protocol needs the sponsor's signature whatever budget exists (moving
-   * an account's own base reserve).
+   * The write moves an account's own base reserve: the protocol needs the
+   * sponsor's signature whatever budget exists, and draws on no budget's
+   * reserve allowance.
    */
   readonly alwaysCosign?: boolean
 }
@@ -50,7 +51,7 @@ export interface ResolvedSponsor {
 }
 
 /** What a sponsored write asks of its sponsor. */
-interface SponsorNeeds {
+export interface SponsorNeeds {
   /** The sponsor's address. */
   readonly sponsor: string
   /** Whether the sponsor pays the fee. */
@@ -154,11 +155,17 @@ export async function resolveSponsor(
     Sponsor: needs.sponsor,
     SponsorFlags: sponsorFlags(needs),
   }
+  const always = request.sponsor.alwaysCosign ?? false
   const budget = await readBudget(host, needs.sponsor, account.address)
   if (budget !== undefined) {
-    assertBudgetCovers(budget, needs, transaction.TransactionType)
+    assertBudgetCovers(
+      budget,
+      // An account's own base reserve is not counted against the allowance.
+      { ...needs, reserve: needs.reserve && !always },
+      transaction.TransactionType,
+    )
   }
-  if (!needsCosign(budget, needs, request.sponsor.alwaysCosign ?? false)) {
+  if (!needsCosign(budget, needs, always)) {
     return { transaction: sponsored, sponsor: needs.sponsor, budget }
   }
   return {
@@ -183,7 +190,7 @@ export async function resolveSponsor(
  * @returns The sponsor and what it pays for.
  * @throws {@link IntentValidationError} if the option is invalid.
  */
-function readNeeds(
+export function readNeeds(
   host: SubmissionHost,
   account: Account,
   request: { transaction: Transaction; sponsor: SponsorOption },
@@ -218,7 +225,7 @@ function readNeeds(
  * @param needs - What the sponsor pays.
  * @returns The flags.
  */
-function sponsorFlags(needs: SponsorNeeds): number {
+export function sponsorFlags(needs: SponsorNeeds): number {
   const fee = needs.fee ? SPF_SPONSOR_FEE : 0
   const reserve = needs.reserve ? SPF_SPONSOR_RESERVE : 0
   return fee + reserve
@@ -233,7 +240,7 @@ function sponsorFlags(needs: SponsorNeeds): number {
  * @param always - Whether the protocol always needs the signature.
  * @returns `true` when the sponsor must co-sign.
  */
-function needsCosign(
+export function needsCosign(
   budget: LedgerEntry.Sponsorship | undefined,
   needs: SponsorNeeds,
   always: boolean,
@@ -255,26 +262,46 @@ function needsCosign(
  * @param type - The transactor, for the error.
  * @throws {@link IntentValidationError} if the budget lacks either.
  */
-function assertBudgetCovers(
+export function assertBudgetCovers(
   budget: LedgerEntry.Sponsorship,
   needs: SponsorNeeds,
   type: string,
 ): void {
   const pair = `${budget.Owner} → ${budget.Sponsee}`
+  const without = goWithout(type)
   if (needs.fee && BigInt(budget.FeeAmount ?? '0') === NONE) {
     throw new IntentValidationError(
       `The sponsorship budget ${pair} has no fee budget left, and an ` +
         'existing budget always pays the fee. Top it up with ' +
-        '`sponsorship.update({ feeBudgetDelta })`, or pass `fee: false`.',
+        `\`sponsorship.update({ feeBudgetDelta })\`${without.fee}.`,
     )
   }
   if (needs.reserve && (budget.RemainingOwnerCount ?? 0) === 0) {
     throw new IntentValidationError(
       `The sponsorship budget ${pair} has no reserve allowance left, and an ` +
         'existing budget always holds the reserve. Add to it with ' +
-        '`sponsorship.update({ reserveCountDelta })`, or pass ' +
-        `\`reserve: false\` if this ${type} creates nothing.`,
+        `\`sponsorship.update({ reserveCountDelta })\`${without.reserve}.`,
     )
+  }
+}
+
+/**
+ * How a caller goes without each kind of sponsorship, for the errors. A
+ * `SponsorshipTransfer` exists to move a reserve, so it has no way to go
+ * without that one.
+ *
+ * @param type - The transactor.
+ * @returns The advice to end each error with, possibly empty.
+ */
+function goWithout(type: string): { fee: string; reserve: string } {
+  if (type === 'SponsorshipTransfer') {
+    return { fee: ', or leave `sponsorPaysFee` unset', reserve: '' }
+  }
+  return {
+    fee: ', or pass `fee: false`',
+    reserve:
+      `, or pass \`reserve: false\` for the account to hold this ${type}'s ` +
+      'reserve itself',
   }
 }
 
@@ -356,7 +383,7 @@ export function cosignerFor(
  * @returns The account.
  * @throws {@link SignerCapabilityError} if the client does not hold it.
  */
-function registeredAccount(
+export function registeredAccount(
   host: SubmissionHost,
   address: string,
   why: string,

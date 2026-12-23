@@ -8,10 +8,17 @@ import {
   IntentValidationError,
   SimpleXRPLError,
 } from '../errors.js'
+import { continueMultiStep } from '../orchestration/index.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
 import { ledgerEntryNode } from '../reads/read-helpers.js'
-import { cosignerFor, sponsorForStep } from '../sponsorship/resolve.js'
+import {
+  cosignerFor,
+  needsCosign,
+  readBudget,
+  sponsorAddress,
+  sponsorForStep,
+} from '../sponsorship/resolve.js'
 import { TF_SPONSOR_CREATED_ACCOUNT } from '../sponsorship/rules.js'
 
 import type {
@@ -59,6 +66,8 @@ export async function activateAccount(
   const sponsored = params.sponsored ?? false
   if (sponsored) {
     await assertSponsorable(host, params, options)
+  } else {
+    await assertSettingsStepSponsorable(host, params, options)
   }
   const funded = await submitTransaction(host, {
     transaction: await activationPayment(host, operator.address, params),
@@ -72,15 +81,18 @@ export async function activateAccount(
   if (!wantsDefaultRipple(params)) {
     return withIntent(funded, undefined)
   }
-  const result = await request.setDefaultRipple({
-    from: params.destination,
-    fee: options.fee,
-    // A sponsored account holds no XRP to pay a fee with.
-    sponsor: sponsored
-      ? { account: operator.address, fee: true, reserve: false }
-      : options.sponsor,
-    dryRun: options.dryRun,
-  })
+  // The payment has landed: a failure from here on reports it.
+  const result = await continueMultiStep([funded], async () =>
+    request.setDefaultRipple({
+      from: params.destination,
+      fee: options.fee,
+      // A sponsored account holds no XRP to pay a fee with.
+      sponsor: sponsored
+        ? { account: operator.address, fee: true, reserve: false }
+        : options.sponsor,
+      dryRun: options.dryRun,
+    }),
+  )
   // The settings change is the result, but the release intents belong to the
   // funding payment: hand them back so the caller can track them.
   return {
@@ -192,6 +204,37 @@ async function assertSponsorable(
       sponsee: newAccount(host, destination),
       hasBudget: false,
     })
+  }
+}
+
+/**
+ * Refuse, before the payment, an activation whose `sponsor` option could not
+ * pay for the new account's `defaultRipple` change. The payment draws on the
+ * operator's sponsorship; the settings change is the new account's own write,
+ * and a new account has no budget, so the sponsor has to co-sign it.
+ *
+ * @param host - The client.
+ * @param params - The caller's parameters.
+ * @param options - The caller's options.
+ * @throws {@link IntentValidationError} if the new account is not one of this
+ * client's accounts.
+ * @throws {@link SignerCapabilityError} if the sponsor must co-sign the
+ * settings change and cannot.
+ */
+async function assertSettingsStepSponsorable(
+  host: SubmissionHost,
+  params: AccountActivateParams,
+  options: AccountActivateOptions,
+): Promise<void> {
+  if (options.sponsor === undefined || !wantsDefaultRipple(params)) {
+    return
+  }
+  const sponsor = sponsorAddress(host, options.sponsor.account)
+  const sponsee = newAccount(host, params.destination)
+  // An account being funded again may already have a budget.
+  const budget = await readBudget(host, sponsor, sponsee.address)
+  if (needsCosign(budget, { sponsor, fee: true, reserve: false }, false)) {
+    cosignerFor(host, sponsor, { sponsee, hasBudget: budget !== undefined })
   }
 }
 

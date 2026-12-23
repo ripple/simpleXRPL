@@ -51,6 +51,12 @@ export interface BatchLedger extends LedgerPort {
  */
 export interface BatchLedgerOptions {
   readonly lookupFailure?: Error
+
+  /**
+   * The `Sponsorship` entry a sponsorship lookup returns. Leave it out for
+   * none: the lookup then finds nothing.
+   */
+  readonly budget?: Record<string, unknown>
   readonly innerResults?: ReadonlyArray<string | undefined>
   readonly innerParents?: ReadonlyArray<string | undefined>
 }
@@ -100,6 +106,24 @@ function fillBatch(batch: Batch, signersCount: number): Batch {
     Fee: String((2 + signersCount + RawTransactions.length) * 10),
     LastLedgerSequence: 600,
   }
+}
+
+/**
+ * Answer a sponsorship lookup the way xrpld does.
+ *
+ * @param budget - The `Sponsorship` entry, if there is one.
+ * @returns The `ledger_entry` response.
+ * @throws The `entryNotFound` error when there is none.
+ */
+function budgetAnswer(budget: Record<string, unknown> | undefined): {
+  result: { node: Record<string, unknown> }
+} {
+  if (budget === undefined) {
+    throw Object.assign(new Error('Requested ledger entry not found.'), {
+      data: { error: 'entryNotFound' },
+    })
+  }
+  return { result: { node: budget } }
 }
 
 /**
@@ -167,6 +191,9 @@ export function batchLedger(options: BatchLedgerOptions = {}): BatchLedger {
         return {
           result: { account_data: { Flags: ISSUER_FLAGS } },
         } as unknown as T
+      }
+      if (req.command === 'ledger_entry' && 'sponsorship' in req) {
+        return budgetAnswer(options.budget) as unknown as T
       }
       // `ledger_entry` for an MPT issuance with nothing outstanding.
       return {

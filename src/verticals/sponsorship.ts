@@ -1,4 +1,3 @@
-import BigNumber from 'bignumber.js'
 import { SponsorshipSetFlags, SponsorshipTransferFlags } from 'xrpl'
 import type { SponsorshipSet, SponsorshipTransfer } from 'xrpl'
 
@@ -6,7 +5,7 @@ import type { Account, SubmissionResult } from '../domain/index.js'
 import { IntentValidationError } from '../errors.js'
 import type { SubmissionHost } from '../pipeline/index.js'
 import { submitTransaction, withIntent } from '../pipeline/index.js'
-import { dropsToXrpString, ledgerEntryNode } from '../reads/read-helpers.js'
+import { ledgerEntryNode } from '../reads/read-helpers.js'
 import { readBudget } from '../sponsorship/resolve.js'
 import type {
   SponsorshipCreateParams,
@@ -25,12 +24,16 @@ import type {
   SponsorshipWriteOptions,
 } from '../sponsorship/types.js'
 
-import { retrieveAccount, sponsorOfOwnSide } from './account.reads.js'
+import { sponsorOfOwnSide } from './account.reads.js'
+import {
+  assertFundedBySponsor,
+  buildEnd,
+  endFunded,
+  readShortfall,
+  shortfallError,
+} from './sponsorship.end.js'
 import { buildCreate, buildUpdate } from './sponsorship.helpers.js'
 import { listSponsorships, retrieveSponsorship } from './sponsorship.reads.js'
-
-/** 1 XRP = 10^6 drops. */
-const XRP_DECIMALS = 6
 
 /**
  * The Sponsorship vertical (XLS-68): budgets a sponsor funds so another
@@ -179,12 +182,19 @@ export class Sponsorship {
    * The new sponsor authorizes it like any sponsored write: from a budget it
    * funded for the calling account, else by co-signing. Moving an account's
    * own base reserve always needs the co-signature, so the sponsor must then
-   * be on a local or external signer of this client.
+   * be on a local or external signer of this client; that move draws on no
+   * budget's reserve allowance.
+   *
+   * The calling account pays the fee unless `sponsorPaysFee` is set, which has
+   * the new sponsor pay it too: the only way for an account that holds no XRP
+   * of its own, such as one created with `account.activate({ sponsored: true
+   * })`.
    *
    * On Ripple Custody this signs raw (it has no operation for it), so the
    * account needs raw signing enabled.
    *
-   * @param params - The new sponsor, and the entry (omit for the account).
+   * @param params - The new sponsor, the entry (omit for the account), and
+   * whether the sponsor pays the fee.
    * @param options - The owner (`from`, default: the primary), and the usual
    * write options.
    * @returns The result, naming what moved and to whom.
@@ -223,7 +233,7 @@ export class Sponsorship {
       idempotencyKey: options?.idempotencyKey,
       sponsor: {
         account: params.sponsor,
-        fee: false,
+        fee: params.sponsorPaysFee ?? false,
         reserve: true,
         alwaysCosign: params.objectID === undefined,
       },
@@ -242,7 +252,12 @@ export class Sponsorship {
    *
    * The owner must be able to carry the reserve once the sponsorship ends,
    * or the ledger refuses; this is checked first, and the error says how much
-   * XRP the owner is short.
+   * XRP the owner is short. A sponsor can pass `fundShortfall: true` to pay
+   * that difference itself: the payment and the end then go in one
+   * all-or-nothing Batch from the sponsor, so the owner cannot spend the
+   * payment first. The sponsor does not get that XRP back. A Batch from a
+   * Ripple Custody or Palisade account cannot carry the end, so there
+   * `fundShortfall` is refused and the owner must be paid first.
    *
    * Ending does not touch a budget between the two: {@link delete} does.
    *
@@ -250,10 +265,13 @@ export class Sponsorship {
    * the calling account is the sponsor.
    * @param options - The calling account (`from`, default: the primary), and
    * the usual write options.
-   * @returns The result, naming what ended and whose it is again.
+   * @returns The result, naming what ended and whose it is again, and what
+   * the sponsor paid when it funded the shortfall.
    * @throws {@link IntentValidationError} if it is not sponsored (by the
    * calling account, when it names `sponsee`), or the owner cannot carry the
-   * reserve.
+   * reserve and `fundShortfall` is not set.
+   * @throws {@link SignerCapabilityError} if `fundShortfall` must pay and the
+   * sponsor's signer cannot submit the Batch.
    */
   public async end(
     params: SponsorshipEndParams = {},
@@ -261,14 +279,26 @@ export class Sponsorship {
   ): Promise<SubmissionResult<SponsorshipEndIntent>> {
     const account = this.host.resolveAccount(options.from)
     const sponsee = params.sponsee ?? account.address
+    assertFundedBySponsor(params)
     await this.assertEndable(account.address, params)
-    await this.assertCanCarry(sponsee, params.objectID === undefined)
-    const tx: SponsorshipTransfer = {
-      TransactionType: 'SponsorshipTransfer',
-      Account: account.address,
-      Flags: SponsorshipTransferFlags.tfSponsorshipEnd,
-      ...(params.objectID === undefined ? {} : { ObjectID: params.objectID }),
-      ...(params.sponsee === undefined ? {} : { Sponsee: params.sponsee }),
+    const tx = buildEnd(account.address, params)
+    const intent = { objectID: params.objectID, sponsee }
+    const shortfall = await readShortfall(
+      this.host,
+      sponsee,
+      params.objectID === undefined,
+    )
+    if (shortfall !== undefined) {
+      if (!(params.fundShortfall ?? false)) {
+        throw shortfallError(sponsee, shortfall, params.sponsee !== undefined)
+      }
+      return endFunded(this.host, {
+        account,
+        transaction: tx,
+        intent,
+        shortfall,
+        options,
+      })
     }
     const result = await submitTransaction(this.host, {
       transaction: tx,
@@ -277,7 +307,7 @@ export class Sponsorship {
       dryRun: options.dryRun,
       idempotencyKey: options.idempotencyKey,
     })
-    return withIntent(result, { objectID: params.objectID, sponsee })
+    return withIntent(result, intent)
   }
 
   /**
@@ -374,49 +404,5 @@ export class Sponsorship {
       )
     }
     return sponsorOfOwnSide(entry, owner)
-  }
-
-  /**
-   * Check that an account can carry a reserve it is given back: one base
-   * reserve for the account itself, one owner reserve for an entry.
-   *
-   * @param owner - The account.
-   * @param ofAccount - Whether it is the account's own base reserve.
-   * @throws {@link IntentValidationError} if its balance falls short.
-   */
-  private async assertCanCarry(
-    owner: string,
-    ofAccount: boolean,
-  ): Promise<void> {
-    const { data } = await retrieveAccount(this.host, { account: owner })
-    const info = await this.host.ledger.request<{
-      result?: {
-        info?: {
-          validated_ledger?: {
-            reserve_base_xrp?: number
-            reserve_inc_xrp?: number
-          }
-        }
-      }
-    }>({ command: 'server_info' })
-    const ledger = info.result?.info?.validated_ledger
-    const added = ofAccount ? ledger?.reserve_base_xrp : ledger?.reserve_inc_xrp
-    if (data.reserve === undefined || added === undefined) {
-      return
-    }
-    const needed = new BigNumber(data.reserve.total).plus(added)
-    if (new BigNumber(data.xrpBalance).isLessThan(needed)) {
-      const short = dropsToXrpString(
-        needed
-          .minus(data.xrpBalance)
-          .shiftedBy(XRP_DECIMALS)
-          .integerValue(BigNumber.ROUND_CEIL)
-          .toFixed(0),
-      )
-      throw new IntentValidationError(
-        `${owner} holds ${data.xrpBalance} XRP but would need ${needed.toString()} ` +
-          `XRP to carry this reserve itself; send it ${short} XRP first.`,
-      )
-    }
   }
 }

@@ -27,6 +27,7 @@ import { readAccountAddress } from '../reads/read-helpers.js'
 
 import { activateAccount } from './account.activate.js'
 import { listSponsoredEntries, retrieveAccount } from './account.reads.js'
+import { listSponsoringEntries } from './account.sponsoring.js'
 import type {
   AccountActivateOptions,
   AccountActivateParams,
@@ -35,6 +36,8 @@ import type {
   AccountListOffersParams,
   AccountListSponsoredParams,
   AccountListSponsoredResult,
+  AccountListSponsoringParams,
+  AccountListSponsoringResult,
   AccountRetrieveParams,
   AccountRetrieveResult,
   AccountSetParams,
@@ -207,6 +210,27 @@ export class AccountVertical {
   }
 
   /**
+   * List the entries and accounts whose reserve an account holds as their
+   * sponsor. No signer required.
+   *
+   * Experimental. This read uses the `account_sponsoring` method, which is
+   * proposed alongside the amendment and which no server serves yet, so for
+   * now it throws. xrpld keeps no index from a sponsor to what it sponsors
+   * (its `account.retrieve` counts are all it records), so the method is
+   * expected on Clio servers, and the response shape may still change.
+   *
+   * @param params - The sponsor (default: the primary signer's account), and
+   * optional `type` and `deletionBlockersOnly` filters.
+   * @returns Each entry's type, index, and owner, with the entry itself.
+   * @throws {@link SimpleXRPLError} if the server does not serve it.
+   */
+  public async listSponsoring(
+    params?: AccountListSponsoringParams,
+  ): Promise<AccountListSponsoringResult> {
+    return listSponsoringEntries(this.host, params)
+  }
+
+  /**
    * List the open DEX offers placed by an account. No signer required.
    *
    * @param params - The account (default: the primary signer's account).
@@ -297,6 +321,12 @@ export class AccountVertical {
    * reserve while it sponsors the account. The `defaultRipple` step is then
    * skipped unless asked for, and when it runs the operator pays its fee.
    *
+   * With the `sponsor` option instead, the sponsor pays the fee of both
+   * transactions. The settings change is the new account's own write, and a
+   * new account has no budget, so the sponsor must be able to co-sign it:
+   * one of this client's accounts, on a local or external signer, as the new
+   * account must be. That is checked before the payment is sent.
+   *
    * @param params - The destination, the XRP amount, and whether the operator
    * sponsors the account (see {@link AccountActivateParams}).
    * @param options - Fee override for the transactions, and quarantine
@@ -306,6 +336,10 @@ export class AccountVertical {
    * `quarantineReleaseIntentIds` proposed for the funding payment.
    * @throws {@link IntentValidationError} if `sponsored` is set and the
    * destination already exists, or is combined with the `sponsor` option.
+   * @throws {@link SignerCapabilityError} if a sponsor must co-sign the
+   * settings change and cannot.
+   * @throws {@link MultiStepFailureError} if the settings change fails after
+   * the payment landed; it carries the payment's result.
    */
   public async activate(
     params: AccountActivateParams,
