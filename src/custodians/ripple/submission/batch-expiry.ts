@@ -1,7 +1,9 @@
-import { IntentValidationError } from '../../../errors.js'
+import type { BatchSubmitRequest } from '../../../domain/index.js'
+import { IntentPendingError, IntentValidationError } from '../../../errors.js'
 import type { LedgerPort } from '../../../ports/index.js'
 import type { RippleCustodyState } from '../construction.js'
 
+import { awaitIntentOnLedger } from './await-on-ledger.js'
 import { fetchIntent } from './intent-polling.js'
 
 /** Inputs for {@link assertBatchCanStillLand}. */
@@ -123,5 +125,43 @@ export async function assertBatchCanStillLand(
         'was never used. It is terminal. Retry only with a fresh idempotency ' +
         'key.',
     )
+  }
+}
+
+/**
+ * Wait for a proposed Batch to land. When the wait runs out, a Batch that
+ * can no longer land is reported as such.
+ *
+ * @param state - The custodian's construction state.
+ * @param intentId - The Batch's intent id.
+ * @param request - The Batch as it was submitted.
+ * @returns The executed intent and the outer transaction's outcome.
+ * @throws {@link IntentPendingError} if the Batch is not confirmed in time.
+ * @throws {@link IntentValidationError} if it can no longer land.
+ */
+export async function awaitBatchOnLedger(
+  state: RippleCustodyState,
+  intentId: string,
+  request: BatchSubmitRequest,
+): ReturnType<typeof awaitIntentOnLedger> {
+  const { context } = request
+  try {
+    return await awaitIntentOnLedger({
+      state,
+      intentId,
+      ctx: context,
+      isBatch: true,
+    })
+  } catch (error) {
+    if (error instanceof IntentPendingError) {
+      // Tell a Batch that is merely slow from one that can never land.
+      await assertBatchCanStillLand({
+        state,
+        intentId,
+        account: context.account.address,
+        ledger: context.ledger,
+      })
+    }
+    throw error
   }
 }
