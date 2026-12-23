@@ -8,7 +8,7 @@
       "url": "images/ripple-custody.png",
       "altText": "Ripple Custody logo"
     },
-    "x-app-version": "1.44"
+    "x-app-version": "1.45.0"
   },
   "paths": {
     "/v1/exports/position": {
@@ -5501,7 +5501,7 @@
             }
           },
           "401": {
-            "description": "One of: Invalid JWT (InvalidJwtError); User not authorized (PermissionDeniedError)",
+            "description": "One of: Invalid JWT (InvalidJwtError); User not authorized (PermissionDeniedError); User not authorized (UnauthorizedError)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5530,7 +5530,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {},
+          {
+            "genesisToken": [ ]
+          }
+        ]
       }
     },
     "/v1/domains/{domainId}/intents": {
@@ -11793,8 +11799,8 @@
         "tags": [
           "Omnibus"
         ],
-        "summary": "List every transfer leg of an omnibus structure created in a time window (paginated, totals always populated)",
-        "description": "Read-only listing of the omnibus transfer table for bulk/reconciliation consumers (e.g. Portfolio Data Export). Returns every persisted ONCHAIN and OFFCHAIN leg whose source or destination tenant belongs to the structure, regardless of status, with the operation header left-joined (null on deposit legs, which carry no operation since deposits stopped creating one) and the source / destination tenant refs left-joined (null where the leg has no tenant on that side). The window is on createdAt (omnibus server time), half-open [createdAfter, createdBefore), required on both ends and at most 31 days wide. Results are sorted by (createdAt, id) ascending with no sort parameter, and totalElements/totalPages are populated on every page so a consumer can detect a partial read by comparing them across pages. A page walk is stable when no status filter is given and createdBefore is at least 60 seconds in the past: a leg becomes visible only once committed, so a bound inside the last minute (commit latency, replica clock skew) can admit a late row into a page already read. With transferStatuses or operationStatuses a leg changing state between two page reads shifts the rows after it, which the totals may not reveal; treat such a walk as a snapshot and restart it when totalElements changes. The response reflects committed state at request time; nothing is derived server-side. No balances and no addresses other than destAddress are returned.",
+        "summary": "List the transfer legs of an omnibus structure by creation-time window or by custody transaction order id (paginated, totals always populated)",
+        "description": "Read-only listing of the omnibus transfer table for bulk/reconciliation consumers (e.g. Portfolio Data Export). Returns every persisted ONCHAIN and OFFCHAIN leg whose source or destination tenant belongs to the structure, regardless of status, with the operation header left-joined (null on deposit legs, which carry no operation since deposits stopped creating one) and the source / destination tenant refs left-joined (null where the leg has no tenant on that side). The window is on createdAt (omnibus server time), half-open [createdAfter, createdBefore), required on both ends and at most 31 days wide, unless custodyTransactionOrderIds is given: the legs of a custody order are then selected whatever their age, and the window is an optional further restriction. Results are sorted by (createdAt, id) ascending with no sort parameter, and totalElements/totalPages are populated on every page so a consumer can detect a partial read by comparing them across pages. A page walk is stable when no status filter is given and createdBefore is at least 60 seconds in the past: a leg becomes visible only once committed, so a bound inside the last minute (commit latency, replica clock skew) can admit a late row into a page already read. With transferStatuses or operationStatuses a leg changing state between two page reads shifts the rows after it, which the totals may not reveal; treat such a walk as a snapshot and restart it when totalElements changes. The same holds for custodyTransactionOrderIds while a sweep is in flight: the order id is stamped on a leg when the sweep claims it and cleared if the sweep is reverted, so walk only completed orders or restart on a changed total. The response reflects committed state at request time; nothing is derived server-side. No balances and no addresses other than destAddress are returned.",
         "operationId": "getOmnibusTransfers",
         "parameters": [
           {
@@ -11818,8 +11824,7 @@
           {
             "name": "createdAfter",
             "in": "query",
-            "description": "Inclusive lower bound on the transfer's createdAt.",
-            "required": true,
+            "description": "Inclusive lower bound on the transfer's createdAt. Required, with createdBefore, unless custodyTransactionOrderIds is given; then the two bounds are optional together (one without the other is 400).",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -11828,8 +11833,7 @@
           {
             "name": "createdBefore",
             "in": "query",
-            "description": "Exclusive upper bound on the transfer's createdAt. Must be strictly after createdAfter and at most 31 days after it, else 400. For a stable page walk set it at least 60 seconds before the current time.",
-            "required": true,
+            "description": "Exclusive upper bound on the transfer's createdAt. Required, with createdAfter, unless custodyTransactionOrderIds is given. Must be strictly after createdAfter and at most 31 days after it, else 400. For a stable page walk set it at least 60 seconds before the current time.",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -11928,6 +11932,21 @@
             }
           },
           {
+            "name": "custodyTransactionOrderIds",
+            "in": "query",
+            "description": "Restricts results to the legs stamped with one of these custody transaction order ids (OR semantics; an id no leg carries contributes nothing), whatever their createdAt. At most 50. The cap keeps a request of order ids alone, with the service token, inside the server's 8 KB limit on request line plus headers; a request that also carries a long tickerIds list can still exceed it and is then rejected by the server before this API answers, without the usual error body. When given, createdAfter and createdBefore are optional; when also given they further restrict the result as usual. Every other filter combines with it as today.",
+            "schema": {
+              "maxItems": 50,
+              "minItems": 0,
+              "uniqueItems": true,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
             "name": "page",
             "in": "query",
             "schema": {
@@ -11961,7 +11980,7 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters: createdAfter not before createdBefore, window wider than 31 days, role without tenantId, size above 1000, more than 100 tickerIds, or page × size beyond 2^31 - 1",
+            "description": "Invalid request parameters: a window bound missing without custodyTransactionOrderIds (or one bound without the other), createdAfter not before createdBefore, window wider than 31 days, role without tenantId, size above 1000, more than 100 tickerIds, more than 50 custodyTransactionOrderIds, or page × size beyond 2^31 - 1",
             "content": {
               "application/json": {
                 "schema": {
@@ -13148,6 +13167,112 @@
           },
           "404": {
             "description": "Sponsor not found"
+          }
+        },
+        "security": [
+          {
+            "bearer": [ ]
+          }
+        ]
+      }
+    },
+    "/v1/domains/{domainId}/account/{entityId}/sponsored-domains/{sponsoredDomainId}": {
+      "put": {
+        "tags": [
+          "Gas station"
+        ],
+        "summary": "Add a single sponsored domain (idempotent)",
+        "operationId": "SponsorListController_addSponsoredDomain",
+        "parameters": [
+          {
+            "name": "domainId",
+            "in": "path",
+            "description": "Sponsor domain ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entityId",
+            "in": "path",
+            "description": "Sponsor account ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sponsoredDomainId",
+            "in": "path",
+            "description": "Target sponsored domain ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "204": {
+            "description": "No Content (unchanged)"
+          },
+          "404": {
+            "description": "Sponsor not found"
+          },
+          "409": {
+            "description": "Already sponsored by another sponsor"
+          }
+        },
+        "security": [
+          {
+            "bearer": [ ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Gas station"
+        ],
+        "summary": "Remove a single sponsored domain",
+        "operationId": "SponsorListController_removeSponsoredDomain",
+        "parameters": [
+          {
+            "name": "domainId",
+            "in": "path",
+            "description": "Sponsor domain ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entityId",
+            "in": "path",
+            "description": "Sponsor account ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sponsoredDomainId",
+            "in": "path",
+            "description": "Target sponsored domain ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "404": {
+            "description": "Not found or owned by another sponsor"
           }
         },
         "security": [
@@ -16165,6 +16290,7 @@
       "Core_ApiInterruptedTransactionCause": {
         "enum": [
           "Cancellation",
+          "Expiration",
           "Internal",
           "Replacement"
         ],
@@ -16526,7 +16652,8 @@
             ],
             "type": "string"
           }
-        }
+        },
+        "description": "The transaction was stopped by a decision recorded through the notary, which processing obeys: a client cancellation (cause Cancellation), a replacement by another order (Replacement), an order not prepared in time (Expiration), or a platform decision (Internal). Different from Failed, where processing itself finds that the transaction cannot go through."
       },
       "Core_ApiTransactionProcessingDetails_Pending": {
         "required": [
@@ -19379,6 +19506,16 @@
           },
           "nextStartingAfter": {
             "type": "string"
+          }
+        }
+      },
+      "Core_ExpireWhen": {
+        "type": "object",
+        "properties": {
+          "notPreparedWithinHours": {
+            "type": "integer",
+            "description": "Hours, from 1 to 168, after the order's creation within which it must be prepared. An order still waiting for preparation past this delay is interrupted with the cause Expiration. Absent: 168 hours.",
+            "format": "int32"
           }
         }
       },
@@ -23913,6 +24050,9 @@
           "customProperties": {
             "$ref": "#/components/schemas/Core_StringsMap"
           },
+          "expireWhen": {
+            "$ref": "#/components/schemas/Core_ExpireWhen"
+          },
           "type": {
             "enum": [
               "v0_CreateTransactionOrder"
@@ -27864,6 +28004,9 @@
           },
           "metadata": {
             "$ref": "#/components/schemas/Core_EntityMetadata"
+          },
+          "expireWhen": {
+            "$ref": "#/components/schemas/Core_ExpireWhen"
           }
         }
       },
@@ -32375,6 +32518,9 @@
           "customProperties": {
             "$ref": "#/components/schemas/Core_StringsMap"
           },
+          "expireWhen": {
+            "$ref": "#/components/schemas/Core_ExpireWhen"
+          },
           "type": {
             "enum": [
               "v0_CreateTransactionOrder"
@@ -32432,6 +32578,9 @@
           },
           "customProperties": {
             "$ref": "#/components/schemas/Core_StringsMap"
+          },
+          "expireWhen": {
+            "$ref": "#/components/schemas/Core_ExpireWhen"
           },
           "type": {
             "enum": [
@@ -36623,6 +36772,14 @@
             ],
             "type": "string"
           },
+          "scope": {
+            "enum": [
+              "SELF",
+              "DESCENDANTS",
+              "SELF_AND_DESCENDANTS"
+            ],
+            "type": "string"
+          },
           "maxRetries": {
             "type": "integer",
             "format": "int32"
@@ -36700,6 +36857,14 @@
             ],
             "type": "string"
           },
+          "scope": {
+            "enum": [
+              "SELF",
+              "DESCENDANTS",
+              "SELF_AND_DESCENDANTS"
+            ],
+            "type": "string"
+          },
           "maxRetries": {
             "type": "integer",
             "format": "int32"
@@ -36751,6 +36916,14 @@
           "maxRetries": {
             "type": "integer",
             "format": "int32"
+          },
+          "scope": {
+            "enum": [
+              "SELF",
+              "DESCENDANTS",
+              "SELF_AND_DESCENDANTS"
+            ],
+            "type": "string"
           },
           "lastUpdatedBy": {
             "type": "string",
@@ -38322,6 +38495,12 @@
         "scheme": "bearer",
         "bearerFormat": "JWT"
       },
+      "genesisToken": {
+        "type": "apiKey",
+        "description": "The genesis token of this instance. Required unless the genesis token check is disabled on the instance.",
+        "name": "X-Genesis-Token",
+        "in": "header"
+      },
       "httpAuth": {
         "type": "http",
         "scheme": "bearer"
@@ -38336,7 +38515,7 @@
   "tags": [
     {
       "name": "Genesis",
-      "description": "The **genesis** is the process by which a Ripple Custody environment is initialized. Upon system deployment, it is mandatory to define a **primary domain**, together with a suitable set of **users** and **policies**, such that the system can be operated using regular workflows. At minimum, one user and one policy must be defined, but a whole array of users and policies can be defined in order to render the Ripple Custody bootstrapping an atomic process.\r\n\r\nThe input request body contains two sections, namely the `rootDomainSetup` and the `cryptoSetup`. The former is akin to a regular new domain creation payload, while the latter is used to select the cryptographic algorithms to be used by the system.\r\n\r\nOf particular importance, at genesis level, is the setting up of a **breakglass**, i.e., a protection mechanism against possible mis-usage of the policy engine that will allow to restore the system in case of wrong user manipulation. Enabling this feature is achieved by setting the property `governingStrategy` to `CoerceDescendants`. More information on this feature can be found in the developer documentation.\r\n\r\nCalls to the genesis route are not authenticated, since the system has no active users at this stage.\r\n\r\nRunning Genesis on a new installation includes two properties in the `GenesisSucceeded` notary event:\r\n- `genesis`: a data structure holding the notary signed original genesis payload\r\n- `createdEntitiesReferences`: with key information on the data created"
+      "description": "The **genesis** is the process by which a Ripple Custody environment is initialized. Upon system deployment, it is mandatory to define a **primary domain**, together with a suitable set of **users** and **policies**, such that the system can be operated using regular workflows. At minimum, one user and one policy must be defined, but a whole array of users and policies can be defined in order to render the Ripple Custody bootstrapping an atomic process.\r\n\r\nThe input request body contains two sections, namely the `rootDomainSetup` and the `cryptoSetup`. The former is akin to a regular new domain creation payload, while the latter is used to select the cryptographic algorithms to be used by the system.\r\n\r\nOf particular importance, at genesis level, is the setting up of a **breakglass**, i.e., a protection mechanism against possible mis-usage of the policy engine that will allow to restore the system in case of wrong user manipulation. Enabling this feature is achieved by setting the property `governingStrategy` to `CoerceDescendants`. More information on this feature can be found in the developer documentation.\r\n\r\nThe genesis route does not authenticate a user, since the system has no active users at this stage. Instead it requires the genesis token of the instance in the `X-Genesis-Token` header. The instance is configured with the SHA-256 hash of that token. A request without the valid token is answered with HTTP 401, whether or not the genesis has already run. An operator can turn this check off on an instance; it is on by default.\r\n\r\nRunning Genesis on a new installation includes two properties in the `GenesisSucceeded` notary event:\r\n- `genesis`: a data structure holding the notary signed original genesis payload\r\n- `createdEntitiesReferences`: with key information on the data created"
     },
     {
       "name": "Domains",
