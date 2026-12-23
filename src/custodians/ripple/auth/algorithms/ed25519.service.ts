@@ -33,17 +33,20 @@ function isStringifiedObject(value: string): boolean {
 }
 
 /**
- * DER-encode a 32-byte unsigned big-endian integer half of the raw signature,
- * prefixing the 0x00 pad byte ASN.1 requires whenever the high bit is set
- * (otherwise the value is read back as negative).
+ * DER-encode a 32-byte unsigned big-endian integer half of the raw signature.
+ * DER allows only the shortest form: leading zero bytes are dropped, then one
+ * 0x00 pad byte is added when the high bit is set (otherwise the value is read
+ * back as negative). Custody rejects any other form as a malformed integer.
  *
  * @param halfHex - 32-byte (64 hex char) unsigned integer, big-endian.
  * @returns The DER INTEGER TLV (tag + length + content), as hex.
  */
 function derEncodeInteger(halfHex: string): string {
+  // Whole leading zero bytes, always leaving the last byte in place.
+  const shortest = halfHex.replace(/^(?:00)+(?=..)/u, '')
   const needsPad =
-    parseInt(halfHex.substring(0, 2), HEX_RADIX) >= DER_INTEGER_SIGN_BIT
-  const content = needsPad ? `00${halfHex}` : halfHex
+    parseInt(shortest.substring(0, 2), HEX_RADIX) >= DER_INTEGER_SIGN_BIT
+  const content = needsPad ? `00${shortest}` : shortest
   const lengthHex = (content.length / 2).toString(HEX_RADIX).padStart(2, '0')
   return `02${lengthHex}${content}`
 }
@@ -84,7 +87,9 @@ export function encodeEd25519Signature(rawSignature: Uint8Array): string {
  *    first; if it is a bare token (challenge UUID / JWT), sign the bytes as-is.
  * 2. Produce the raw 64-byte Ed25519 signature.
  * 3. Re-wrap that raw signature as `30 44 02 20 <r> 02 20 <s>` — i.e. treat the
- *    two 32-byte halves as ECDSA-style (r, s) integers and DER-encode them.
+ *    two 32-byte halves as ECDSA-style (r, s) integers and DER-encode them,
+ *    each in its shortest form (so a half can come out shorter or one byte
+ *    longer than 32 bytes).
  *
  * Step 3 is NOT standard Ed25519 (Ed25519 signatures are raw 64 bytes, not DER),
  * but it is what the Custody server verifies against per its openssl-examples
