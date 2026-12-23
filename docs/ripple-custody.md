@@ -263,7 +263,9 @@ approval policy as a whole.
   throws `BatchMismatchError` instead of returning the first Batch's results.
 - **A co-signer that does not sign** (a rejected or still-pending approval)
   throws `BatchCosignError`; the Batch is then not proposed.
-- **Not covered yet:** tickets, confidential MPT operations, and auto-release of
+- **Confidential MPT operations:** only a transfer; see
+  [In a Batch](#confidential-mpt-balances) below.
+- **Not covered yet:** tickets on your own operations, and auto-release of
   quarantined payments made inside a Batch.
 
 ## Confidential MPT balances
@@ -339,7 +341,43 @@ account's approval policy.
   and the intent carries on. If a merge or a lock had already landed by then,
   the error is a `MultiStepFailureError` with the `IntentPendingError` in
   `failed.error` and the landed step in `committed`.
-- **Not covered yet:** confidential operations inside `batch.submit`.
+- **In a Batch:** `token.confidentialTransfer` can go in `batch.submit` when a
+  Ripple Custody account submits the Batch. The other confidential operations
+  are refused there with `SignerCapabilityError`: Custody doesn't carry them
+  inside a Batch. Submit them on their own.
+
+  ```ts
+  await client.batch.submit('allOrNothing', (op) => [
+    op.token.confidentialTransfer({ to: bob, amount }),
+    op.xrp.transfer({ to: bob, amount: '1' }),
+  ])
+  ```
+
+  - **Ticket:** Custody computes the proof ahead of the Batch, bound to a
+    ticket of the sending account. The SDK creates that ticket first, which is
+    one more transaction and, where a policy asks for one, one more approval.
+    To skip it, pass a ticket the account already has as `ticketSequence`. You
+    can create several at once with
+    `custody.api.proposeTransactionOrder({ account, operation: { type: 'TicketCreate', ticketCount } })`.
+  - **Leftover tickets:** a ticket holds an owner reserve until a transaction
+    uses it. If the call fails or times out after its ticket was requested,
+    the ticket stays on the account (`account_objects` with `type: 'ticket'`
+    lists them); pass it to the next attempt.
+  - **Other accounts:** the transfer can come from the submitting account or
+    from another account of the same Custody signer, which then co-signs as
+    described under [Batch](#batch).
+  - **Sequence numbers:** the Batch states them, as a co-signed one does, so
+    the same limits apply: don't run other transactions from its accounts
+    while it is pending, and it must be approved and submitted within about a
+    minute.
+  - **One transfer per balance:** each proof is computed against the balance
+    as it is before the Batch, so a Batch takes one transfer per account and
+    token, and `mergeFirst: true` is refused; merge on its own first. The
+    receiver must already have a confidential balance.
+  - **Retries:** submitting again with the same `idempotencyKey` resolves the
+    existing intent. No second ticket is created and no second proof computed.
+  - **Timing:** on the pre-release builds such a Batch took about a minute to
+    land, and about half a minute more when the SDK created the ticket.
 
 ## Sponsorship
 

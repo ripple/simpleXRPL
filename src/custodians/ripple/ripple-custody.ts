@@ -6,6 +6,7 @@ import type {
   BatchSignRequest,
   BatchSubmitRequest,
   ConfidentialOperation,
+  ConfidentialPlacement,
   ConfidentialSubmission,
   ConfidentialSubmitRequest,
   Custodian,
@@ -22,7 +23,6 @@ import type {
 } from '../../domain/index.js'
 import {
   AccountNotFoundError,
-  IntentPendingError,
   IntentValidationError,
   SimpleXRPLError,
   XrpldSubmitError,
@@ -51,7 +51,7 @@ import type {
 import { NATIVE_XRPL_TRANSACTORS } from './mapping/xrpl-operations.js'
 import { awaitIntentOnLedger } from './submission/await-on-ledger.js'
 import { cosignBatchWithManifest } from './submission/batch-cosign.js'
-import { assertBatchCanStillLand } from './submission/batch-expiry.js'
+import { awaitBatchOnLedger } from './submission/batch-expiry.js'
 import { proposeBatchIntent } from './submission/batch-flow.js'
 import {
   checkConfidentialOperation,
@@ -333,24 +333,13 @@ export class RippleCustody implements Custodian, IntentObserver {
       state: this.state,
       request,
       accountId: this.requireAccountId(context.account),
+      confidentialAccount: (account) => this.confidentialAccount(account),
     })
-    const { executed, onChain } = await awaitIntentOnLedger({
-      state: this.state,
+    const { executed, onChain } = await awaitBatchOnLedger(
+      this.state,
       intentId,
-      ctx: context,
-      isBatch: true,
-    }).catch(async (error: unknown) => {
-      if (error instanceof IntentPendingError) {
-        // Tell a Batch that is merely slow from one that can never land.
-        await assertBatchCanStillLand({
-          state: this.state,
-          intentId,
-          account: context.account.address,
-          ledger: context.ledger,
-        })
-      }
-      throw error
-    })
+      request,
+    )
     return {
       source: 'custody',
       response: executed,
@@ -391,15 +380,20 @@ export class RippleCustody implements Custodian, IntentObserver {
   /**
    * Refuse a confidential operation this instance cannot take, or that sets
    * something Custody's operation cannot carry, without sending anything.
+   * Inside a Batch only a transfer is carried.
    *
    * @param operation - The operation.
+   * @param placement - Where the operation is going; on its own when omitted.
    * @throws {@link UnsupportedInVersionError} if the instance has no such
-   * operation.
+   * operation, or cannot carry it inside a Batch.
    * @throws {@link SignerCapabilityError} if Custody's operation cannot
-   * carry one of its settings.
+   * carry one of its settings, or the operation cannot go in a Batch.
    */
-  public checkConfidential(operation: ConfidentialOperation): void {
-    checkConfidentialOperation(this.state, operation)
+  public checkConfidential(
+    operation: ConfidentialOperation,
+    placement?: ConfidentialPlacement,
+  ): void {
+    checkConfidentialOperation(this.state, operation, placement)
   }
 
   /**

@@ -93,7 +93,8 @@ export async function mergeInbox(
  * is submitted or proven: the destination is another holder, and it already
  * has a confidential balance for the amount to be encrypted to. Inside a
  * Batch an earlier operation may be what sets that balance up, so there the
- * destination only has to hold the token.
+ * destination only has to hold the token, unless the sender's signer builds
+ * the transaction: it encrypts to the key the ledger has before the Batch.
  *
  * @param host - The client the operation runs against.
  * @param spender - The sending holder.
@@ -114,10 +115,66 @@ async function assertCanReceive(
         "cannot be the sending account or the token's issuer.",
     )
   }
-  const readDestination = isQueueing(host)
+  const setUpInBatch = isQueueing(host) && spender.key.keypair !== undefined
+  const readDestination = setUpInBatch
     ? requireHolding
     : requireConfidentialHolding
   await readDestination(host, spender.mptIssuanceId, destination)
+}
+
+/**
+ * Check a caller-supplied ticket: it is only used where the sender's signer
+ * builds the transfer inside a Batch.
+ *
+ * @param host - The client the operation runs against.
+ * @param spender - The sending holder.
+ * @param ticketSequence - The ticket the caller passed, if any.
+ * @throws {@link IntentValidationError} if a ticket is given where none is
+ *   used, or it is not a ticket number.
+ */
+function assertTicketApplies(
+  host: SubmissionHost,
+  spender: Spender,
+  ticketSequence: number | undefined,
+): void {
+  if (ticketSequence === undefined) {
+    return
+  }
+  if (!isQueueing(host) || spender.key.keypair !== undefined) {
+    throw new IntentValidationError(
+      'Token.confidentialTransfer takes a `ticketSequence` only inside a ' +
+        'Batch, for an account whose signer holds its confidential key.',
+    )
+  }
+  if (!Number.isSafeInteger(ticketSequence) || ticketSequence <= 0) {
+    throw new IntentValidationError(
+      'Token.confidentialTransfer: `ticketSequence` must be a ticket ' +
+        `number; got ${String(ticketSequence)}.`,
+    )
+  }
+}
+
+/**
+ * Describe a confidential transfer as the operation its key holder builds.
+ *
+ * @param spender - The sending holder.
+ * @param params - The destination and its tag.
+ * @param baseUnits - The amount, in the token's base units.
+ * @returns The operation.
+ */
+function sendOperation(
+  spender: Spender,
+  params: TokenConfidentialTransferParams,
+  baseUnits: bigint,
+): ConfidentialOperation {
+  return {
+    operation: 'send',
+    account: spender.account.address,
+    destination: params.to,
+    amount: baseUnits,
+    mptIssuanceID: spender.mptIssuanceId,
+    destinationTag: params.destinationTag,
+  }
 }
 
 /**
@@ -141,14 +198,8 @@ export async function confidentialTransfer(
     mptIssuanceId,
   })
   await assertCanReceive(host, spender, params.to)
-  const send: ConfidentialOperation = {
-    operation: 'send',
-    account: spender.account.address,
-    destination: params.to,
-    amount: baseUnits,
-    mptIssuanceID: mptIssuanceId,
-    destinationTag: params.destinationTag,
-  }
+  assertTicketApplies(host, spender, params.ticketSequence)
+  const send = sendOperation(spender, params, baseUnits)
   // Checked here so a merge is not submitted ahead of a refusal.
   assertSignerCarries(spender.account, send)
   const merge = await mergeInboxFirst(host, spender, {
@@ -160,6 +211,7 @@ export async function confidentialTransfer(
       operation: send,
       keypair: spender.key.keypair,
       account: spender.account,
+      ticketSequence: params.ticketSequence,
       options: submitOptions(options),
     }),
   )

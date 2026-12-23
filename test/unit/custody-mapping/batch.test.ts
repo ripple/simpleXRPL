@@ -3,8 +3,10 @@ import type { Batch } from 'xrpl'
 
 import {
   batchCustomProperties,
-  buildBatchOperation,
   describeOperations,
+} from '../../../src/custodians/ripple/mapping/batch-summary.js'
+import {
+  buildBatchOperation,
   executionModeOf,
   toBatchInnerOperation,
 } from '../../../src/custodians/ripple/mapping/batch.js'
@@ -439,5 +441,124 @@ describe('buildBatchOperation with a sponsored entry', () => {
         sequencing: 'explicit',
       }),
     ).toThrow(/cannot carry a sponsor's signature inside a Batch/u)
+  })
+})
+
+describe('a confidential transfer in a Custody Batch', () => {
+  const detail = {
+    amount: BigInt(300),
+    senderEncryptedBalance: 'AA07',
+    senderEncryptedBalanceVersion: 4,
+  }
+
+  /**
+   * A confidential transfer as Custody's adapter builds it for a Batch.
+   *
+   * @param account - The sending account.
+   * @param overrides - Fields to add or replace.
+   * @returns The inner transaction.
+   */
+  function send(account: string, overrides: Partial<Inner> = {}): Inner {
+    return {
+      TransactionType: 'ConfidentialMPTSend',
+      Account: account,
+      Destination: DESTINATION,
+      MPTokenIssuanceID: 'AB'.repeat(24),
+      SenderEncryptedAmount: 'AA01',
+      DestinationEncryptedAmount: 'AA02',
+      IssuerEncryptedAmount: 'AA03',
+      BalanceCommitment: 'AA04',
+      AmountCommitment: 'AA05',
+      ZKProof: 'AA06',
+      Flags: GlobalFlags.tfInnerBatchTxn,
+      Sequence: 0,
+      TicketSequence: 77,
+      ...overrides,
+    } as Inner
+  }
+
+  it('states the amount, the balance behind the proof and the proof fields', () => {
+    expect(toBatchInnerOperation(send(SUBMITTER), undefined, detail)).toEqual({
+      type: 'ConfidentialMPTSend',
+      tokenIdentifier: {
+        issuanceId: 'AB'.repeat(24),
+        type: 'MPTokenIssuanceId',
+      },
+      destination: { address: DESTINATION, type: 'Address' },
+      amount: '300',
+      senderEncryptedBalance: 'AA07',
+      senderEncryptedBalanceVersion: 4,
+      cryptographicFields: {
+        type: 'Send',
+        senderEncryptedAmount: 'qgE=',
+        destinationEncryptedAmount: 'qgI=',
+        issuerEncryptedAmount: 'qgM=',
+        balanceCommitment: 'qgQ=',
+        amountCommitment: 'qgU=',
+        zkProof: 'qgY=',
+      },
+    })
+  })
+
+  it('refuses a transfer Custody did not build for the Batch', () => {
+    expect(() => toBatchInnerOperation(send(SUBMITTER))).toThrow(
+      SignerCapabilityError,
+    )
+  })
+
+  it.each([
+    'Memos',
+    'SourceTag',
+    'Delegate',
+    'DestinationTag',
+    'CredentialIDs',
+  ])(
+    'refuses a transfer that sets %s, which the entry cannot carry',
+    (field) => {
+      expect(() =>
+        toBatchInnerOperation(
+          send(SUBMITTER, { [field]: 1 }),
+          undefined,
+          detail,
+        ),
+      ).toThrow(new RegExp(`ConfidentialMPTSend\\.${field}`, 'u'))
+    },
+  )
+
+  it('sequences the entry by its ticket, for the submitter or another account', () => {
+    const batch = batchOf(
+      [
+        send(SUBMITTER),
+        send(OTHER, { TicketSequence: 91 }),
+        payment(SUBMITTER, { Sequence: 11 }),
+      ],
+      { Sequence: 10, LastLedgerSequence: 600 },
+    )
+
+    const operation = buildBatchOperation({
+      batch,
+      sequencing: 'explicit',
+      sends: [detail, detail, undefined],
+    })
+
+    expect(operation.entries.map((entry) => entry.sequencing)).toEqual([
+      { type: 'Ticket', value: 77 },
+      { type: 'Ticket', value: 91 },
+      { type: 'AccountSequence', value: 11 },
+    ])
+    expect(operation.entries[1]).toMatchObject({
+      type: 'ParticipantOperation',
+      participant: { type: 'Address', address: OTHER },
+    })
+  })
+
+  it('cannot leave the sequence numbers to Custody', () => {
+    expect(() =>
+      buildBatchOperation({
+        batch: batchOf([send(SUBMITTER), payment(SUBMITTER)]),
+        sequencing: 'platform',
+        sends: [detail, undefined],
+      }),
+    ).toThrow(IntentValidationError)
   })
 })

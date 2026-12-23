@@ -254,8 +254,10 @@ const { data } = await client.token.retrieveConfidentialBalance({
 
 - **Batch:** every confidential write except `token.issue` can go in
   `batch.submit`, mixed with any other operation, for accounts signed locally
-  or by an external signer. A Ripple Custody account's confidential operations
-  can't go in a Batch yet. The proofs are built when the Batch is assembled,
+  or by an external signer. Of a Ripple Custody account's confidential
+  operations only a transfer can go in a Batch, one a Custody account submits
+  (see [the Custody guide](./docs/ripple-custody.md#confidential-mpt-balances)).
+  The proofs are built when the Batch is assembled,
   each against the balance the operations before it leave behind, so a merge
   and the send that spends it can land together or not at all:
 
@@ -287,7 +289,8 @@ const { data } = await client.token.retrieveConfidentialBalance({
   Each proof assumes the operations before it applied. In a mode other than
   `allOrNothing`, an operation that fails therefore also fails the later
   confidential operations on the same balance. A Batch that a Ripple Custody
-  account submits can't carry confidential operations.
+  account submits can't carry the confidential operations of an account whose
+  key is bound on the client.
 
 See [`examples/15-confidential-mpt.ts`](./examples/15-confidential-mpt.ts).
 

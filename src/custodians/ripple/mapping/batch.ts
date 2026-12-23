@@ -8,8 +8,8 @@ import {
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 
-import { usesConfidentialFields } from './confidential.js'
-import { buildCustomProperties } from './custom-properties.js'
+import { toBatchSendOperation, usesConfidentialFields } from './confidential.js'
+import type { BatchSendDetail } from './confidential.js'
 import { toSponsorshipParams } from './sponsorship.js'
 import { NATIVE_XRPL_TRANSACTORS, txToOperation } from './xrpl-operations.js'
 
@@ -34,7 +34,8 @@ const EXECUTION_MODES: ReadonlyArray<readonly [number, ExecutionMode]> = [
 /**
  * Fields an inner transaction can carry that a Custody Batch entry has no slot
  * for. On a standalone transaction order the first two travel beside the
- * operation; inside a Batch nothing does.
+ * operation; inside a Batch nothing does. A ticket is stated only for a
+ * confidential transfer, whose proof is bound to it.
  */
 const UNREPRESENTABLE_INNER_FIELDS = [
   'Memos',
@@ -43,6 +44,36 @@ const UNREPRESENTABLE_INNER_FIELDS = [
   'Counterparty',
   'TicketSequence',
 ] as const
+
+/** Fields a confidential transfer can carry that its Batch entry cannot. */
+const UNREPRESENTABLE_SEND_FIELDS = [
+  'Memos',
+  'SourceTag',
+  'Delegate',
+  'DestinationTag',
+  'CredentialIDs',
+] as const
+
+/**
+ * Refuse an inner transaction that sets a field its Batch entry cannot carry.
+ *
+ * @param inner - The inner transaction.
+ * @param fields - The fields the entry has no slot for.
+ * @throws {@link SignerCapabilityError} naming the first such field.
+ */
+function assertRepresentable(
+  inner: InnerTransaction,
+  fields: readonly string[],
+): void {
+  for (const field of fields) {
+    if (Reflect.get(inner, field) !== undefined) {
+      throw new SignerCapabilityError(
+        `Ripple Custody cannot carry ${inner.TransactionType}.${field} ` +
+          'inside a Batch.',
+      )
+    }
+  }
+}
 
 /**
  * Read a Batch's mode from its flags.
@@ -109,8 +140,13 @@ function asBatchInnerOperation(
  * transactions are refused instead; there is no raw-signing fallback inside a
  * Batch.
  *
+ * A confidential transfer is the exception: Custody computed its proof ahead
+ * of the Batch, and the entry passes the built transaction's fields back.
+ *
  * @param inner - The inner transaction (carrying the inner-Batch flag).
  * @param refs - The Custody references its addresses were resolved from.
+ * @param send - For a confidential transfer Custody built for this Batch,
+ * what its entry states besides the transaction's own fields.
  * @returns The Custody inner operation.
  * @throws {@link SignerCapabilityError} if Custody has no Batch operation for
  * the transaction type, or the transaction sets a field it cannot carry.
@@ -118,8 +154,13 @@ function asBatchInnerOperation(
 export function toBatchInnerOperation(
   inner: InnerTransaction,
   refs?: PartyRefs,
+  send?: BatchSendDetail,
 ): BatchInnerOperation {
   const transactor = inner.TransactionType
+  if (inner.TransactionType === 'ConfidentialMPTSend' && send !== undefined) {
+    assertRepresentable(inner, UNREPRESENTABLE_SEND_FIELDS)
+    return toBatchSendOperation(inner, send)
+  }
   if (!NATIVE_XRPL_TRANSACTORS.has(transactor)) {
     throw new SignerCapabilityError(
       `Ripple Custody cannot carry ${transactor} inside a Batch: it has no ` +
@@ -127,13 +168,7 @@ export function toBatchInnerOperation(
         'from a local or external signer.',
     )
   }
-  for (const field of UNREPRESENTABLE_INNER_FIELDS) {
-    if (Reflect.get(inner, field) !== undefined) {
-      throw new SignerCapabilityError(
-        `Ripple Custody cannot carry ${transactor}.${field} inside a Batch.`,
-      )
-    }
-  }
+  assertRepresentable(inner, UNREPRESENTABLE_INNER_FIELDS)
   if (usesConfidentialFields(inner)) {
     // Custody's Batch entry has the fields, but nothing confidential has been
     // run through a Custody Batch, so it is not offered there yet.
@@ -192,6 +227,28 @@ interface BatchEntryInput {
 
   /** The Custody references the inner transaction's addresses came from. */
   readonly refs?: PartyRefs
+
+  /** For a confidential transfer, what the entry states besides its fields. */
+  readonly send?: BatchSendDetail
+}
+
+/**
+ * How an explicitly sequenced entry states its place: by the ticket its
+ * transaction uses, or by its sequence number.
+ *
+ * @param inner - The inner transaction.
+ * @returns The entry's sequencing.
+ * @throws {@link IntentValidationError} if it has neither.
+ */
+function statedSequencing(
+  inner: InnerTransaction,
+): components['schemas']['Core_ParticipantSequencing'] {
+  return inner.TicketSequence === undefined
+    ? {
+        type: 'AccountSequence',
+        value: requireSequence(inner.Sequence, inner.Account),
+      }
+    : { type: 'Ticket', value: inner.TicketSequence }
 }
 
 /**
@@ -206,10 +263,16 @@ interface BatchEntryInput {
  */
 function toBatchEntry(entry: BatchEntryInput): BatchEntry {
   const { submitter, inner, explicit } = entry
-  const operation = toBatchInnerOperation(inner, entry.refs)
+  const operation = toBatchInnerOperation(inner, entry.refs, entry.send)
   const sponsorship = innerSponsorship(inner)
   const sponsored = sponsorship === undefined ? {} : { sponsorship }
   if (!explicit) {
+    if (inner.TicketSequence !== undefined) {
+      throw new IntentValidationError(
+        `${inner.Account}'s ${inner.TransactionType} uses a ticket, so the ` +
+          "Batch's sequence numbers cannot be left to Ripple Custody.",
+      )
+    }
     if (inner.Account !== submitter) {
       throw new IntentValidationError(
         `${inner.Account} has a transaction in this Batch, so its sequence ` +
@@ -223,10 +286,7 @@ function toBatchEntry(entry: BatchEntryInput): BatchEntry {
       ...sponsored,
     }
   }
-  const sequencing = {
-    type: 'AccountSequence' as const,
-    value: requireSequence(inner.Sequence, inner.Account),
-  }
+  const sequencing = statedSequencing(inner)
   return inner.Account === submitter
     ? { type: 'SubmitterOperation', operation, sequencing, ...sponsored }
     : {
@@ -291,6 +351,12 @@ export interface BuildBatchOperationOptions {
    * from, index-aligned with the Batch's inner transactions.
    */
   readonly partyRefs?: ReadonlyArray<PartyRefs | undefined>
+
+  /**
+   * What the entry of each confidential transfer Custody built states besides
+   * its inner transaction, index-aligned with the inner transactions.
+   */
+  readonly sends?: ReadonlyArray<BatchSendDetail | undefined>
 }
 
 /**
@@ -318,6 +384,7 @@ export function buildBatchOperation(
         inner: raw.RawTransaction,
         explicit,
         refs: options.partyRefs?.[index],
+        send: options.sends?.[index],
       }),
     ),
     batchSigners: Array.from(options.batchSigners ?? []),
@@ -332,62 +399,5 @@ export function buildBatchOperation(
           value: requireSequence(batch.Sequence, batch.Account),
         }
       : { type: 'PlatformManaged' },
-  }
-}
-
-/** Summary fields that only repeat what an operation's own line starts with. */
-const SUMMARY_PREFIX_FIELDS: ReadonlySet<string> = new Set([
-  'transactionType',
-  'account',
-])
-
-/**
- * Describe the inner transactions of a Batch one per property, with the fields
- * an approver needs to tell them apart (destination, amount, holder and so on).
- *
- * @param batch - The outer Batch.
- * @param account - Only this account's operations, when given.
- * @returns `operation1`, `operation2`, … numbered by position in the Batch.
- */
-export function describeOperations(
-  batch: Batch,
-  account?: string,
-): components['schemas']['Core_StringsMap'] {
-  const entries: Array<[string, string]> = []
-  batch.RawTransactions.forEach((raw, index) => {
-    const inner = raw.RawTransaction
-    if (account !== undefined && inner.Account !== account) {
-      return
-    }
-    const details = Object.entries(buildCustomProperties(inner))
-      .filter(([name]) => !SUMMARY_PREFIX_FIELDS.has(name))
-      .map(([name, value]) => `${name} ${value}`)
-    entries.push([
-      `operation${index + 1}`,
-      [`${inner.TransactionType} from ${inner.Account}`, ...details].join(', '),
-    ])
-  })
-  return Object.fromEntries(entries)
-}
-
-/**
- * Summarize a Batch for the people approving it. Free-form text Custody shows
- * but never validates.
- *
- * @param batch - The outer Batch.
- * @returns A small string-valued summary.
- */
-export function batchCustomProperties(
-  batch: Batch,
-): components['schemas']['Core_StringsMap'] {
-  return {
-    transactionType: 'Batch',
-    account: batch.Account,
-    executionMode: executionModeOf(batch),
-    operations: batch.RawTransactions.map(
-      (raw) =>
-        `${raw.RawTransaction.TransactionType} (${raw.RawTransaction.Account})`,
-    ).join(', '),
-    ...describeOperations(batch),
   }
 }

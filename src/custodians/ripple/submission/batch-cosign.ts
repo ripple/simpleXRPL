@@ -15,7 +15,7 @@ import {
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 import type { RippleCustodyState } from '../construction.js'
-import { describeOperations } from '../mapping/batch.js'
+import { describeOperations } from '../mapping/batch-summary.js'
 import { buildSignManifestIntentBody } from '../mapping/manifest-envelope.js'
 
 import { resolveSigningPublicKey } from './account-key.js'

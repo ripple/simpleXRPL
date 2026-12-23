@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { Batch, Transaction } from 'xrpl'
 
-import type { BatchSubmitRequest } from '../../../domain/index.js'
+import type { Account, BatchSubmitRequest } from '../../../domain/index.js'
 import {
   CustodyApiError,
   DryRunFailedError,
@@ -11,13 +11,10 @@ import {
 } from '../../../errors.js'
 import type { components } from '../../../generated/custody.js'
 import { uuidV7 } from '../../../ids/index.js'
-import type { LedgerPort } from '../../../ports/index.js'
 import type { RippleCustodyState } from '../construction.js'
-import {
-  batchCustomProperties,
-  buildBatchOperation,
-  toBatchInnerOperation,
-} from '../mapping/batch.js'
+import { batchCustomProperties } from '../mapping/batch-summary.js'
+import { buildBatchOperation, toBatchInnerOperation } from '../mapping/batch.js'
+import type { BatchSendDetail } from '../mapping/confidential.js'
 import { transactionOrderPayload } from '../mapping/envelope.js'
 import { toFeeStrategy } from '../mapping/fee-strategy.js'
 import {
@@ -26,6 +23,7 @@ import {
 } from '../mapping/propose-envelope.js'
 import { assertSponsoredEntriesSupported } from '../mapping/sponsorship.js'
 
+import { buildConfidentialInners } from './batch-confidential.js'
 import {
   assertCosignersCanSign,
   collectCosignature,
@@ -33,6 +31,8 @@ import {
   toCustodyBatchSigner,
   verifyBatchSigningData,
 } from './batch-cosign.js'
+import { freshExpiry } from './batch-expiry.js'
+import type { ConfidentialAccount } from './confidential-flow.js'
 import { describeDryRunFailure, maybeDryRun, postDryRun } from './dry-run.js'
 import { fetchIntent } from './intent-polling.js'
 
@@ -56,6 +56,9 @@ export interface ProposeBatchOptions {
 
   /** The Custody account UUID of the submitting account. */
   readonly accountId: string
+
+  /** Addresses one of this custodian's accounts for the confidential calls. */
+  readonly confidentialAccount: (account: Account) => ConfidentialAccount
 }
 
 /** What a Batch transaction order is built from, besides its operation. */
@@ -65,6 +68,12 @@ interface OrderContext extends ProposeBatchOptions {
 
   /** The summary approvers see. */
   readonly customProperties: StringsMap
+
+  /**
+   * What the entry of each confidential transfer states besides its inner
+   * transaction, index-aligned with the Batch's inner transactions.
+   */
+  readonly sends?: ReadonlyArray<BatchSendDetail | undefined>
 }
 
 /**
@@ -178,56 +187,30 @@ async function dryRunForSigningData(
   return signingData
 }
 
-/** How many ledgers a co-signed Batch stays submittable for; autofill's own margin. */
-const EXPIRY_LEDGERS = 20
-
 /**
- * The last ledger a Batch proposed now may land in.
- *
- * @param ledger - The ledger connection.
- * @returns The current ledger index plus the usual margin, or `undefined`
- * (keeping the autofilled expiry) when the ledger does not say.
- */
-async function freshExpiry(ledger: LedgerPort): Promise<number | undefined> {
-  try {
-    const response = await ledger.request<{
-      result?: { ledger_current_index?: unknown }
-    }>({ command: 'ledger_current' })
-    const current = response.result?.ledger_current_index
-    return typeof current === 'number' ? current + EXPIRY_LEDGERS : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Build the operation for a Batch other accounts have transactions in: fix
- * every sequence number, have Custody say what each co-signer must sign, check
- * that against the Batch as described, and only then collect the signatures.
+ * Collect every co-signer's signature on an explicitly sequenced Batch: have
+ * Custody say what each one must sign, check that against the Batch as
+ * described, and only then ask them.
  *
  * @param order - The request, intent id and summary.
- * @returns The Batch operation, carrying every co-signature.
+ * @param filled - The autofilled Batch.
+ * @returns The co-signatures, in the order the ledger requires.
  * @throws {@link BatchSigningMismatchError} if Custody's signing payloads are
  * not the ones this Batch implies; nothing is signed in that case.
  */
-async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
-  const { batch, context } = order.request
+async function collectBatchSigners(
+  order: OrderContext,
+  filled: Batch,
+): Promise<Array<components['schemas']['Core_BatchSigner']>> {
   // The ledger requires co-signatures in ascending account order.
   const cosigners = sortedByAccountId(order.request.cosigners)
-  assertCosignersCanSign(cosigners)
-  // Co-signatures cover the outer sequence and every inner transaction's
-  // hash, so all sequence numbers are fixed here and stated explicitly;
-  // Custody cannot be left to assign any of them. Autofill fills its argument
-  // in place, so it is given a copy: the caller's Batch stays as described.
-  const filled = asBatch(
-    await context.ledger.autofill(structuredClone(batch), cosigners.length),
-  )
   const signingData = await dryRunForSigningData(
     order,
     buildBatchOperation({
       batch: filled,
       sequencing: 'explicit',
       partyRefs: order.request.partyRefs,
+      sends: order.sends,
     }),
   )
   const signers = verifyBatchSigningData(filled, cosigners, signingData)
@@ -244,10 +227,37 @@ async function cosignedOperation(order: OrderContext): Promise<BatchOperation> {
     }
     batchSigners.push(toCustodyBatchSigner(signature, entry.participant))
   }
+  return batchSigners
+}
+
+/**
+ * Build the operation for a Batch that states its sequence numbers: one other
+ * accounts have transactions in, or one with a transaction that uses a
+ * ticket. Every sequence number is fixed first; co-signers then sign over the
+ * result (see {@link collectBatchSigners}).
+ *
+ * @param order - The request, intent id and summary.
+ * @returns The Batch operation, carrying every co-signature.
+ * @throws {@link BatchSigningMismatchError} if Custody's signing payloads are
+ * not the ones this Batch implies; nothing is signed in that case.
+ */
+async function explicitOperation(order: OrderContext): Promise<BatchOperation> {
+  const { batch, context, cosigners } = order.request
+  // Co-signatures cover the outer sequence and every inner transaction's
+  // hash, so all sequence numbers are fixed here and stated explicitly;
+  // Custody cannot be left to assign any of them. Autofill fills its argument
+  // in place, so it is given a copy: the caller's Batch stays as described.
+  // A transaction that uses a ticket keeps it and gets no sequence number.
+  const filled = asBatch(
+    await context.ledger.autofill(structuredClone(batch), cosigners.length),
+  )
+  const batchSigners =
+    cosigners.length === 0 ? [] : await collectBatchSigners(order, filled)
   return buildBatchOperation({
     batch: filled,
     sequencing: 'explicit',
     partyRefs: order.request.partyRefs,
+    sends: order.sends,
     batchSigners,
     // Co-signing can take a while (each Custody co-signer is an approval), and
     // the expiry is not part of what was signed, so it is set afresh here.
@@ -299,15 +309,37 @@ async function postProposal(
 }
 
 /**
+ * Map every transaction this client built, so one Custody cannot carry is
+ * refused before anything is looked up, built, signed or sent.
+ *
+ * @param request - The Batch request.
+ * @throws {@link SignerCapabilityError} if an inner transaction cannot be
+ * carried in a Custody Batch.
+ */
+function assertBuiltInnersCarried(request: BatchSubmitRequest): void {
+  const described =
+    request.operations ??
+    request.batch.RawTransactions.map((raw) => raw.RawTransaction)
+  described.forEach((operation, index) => {
+    if ('TransactionType' in operation) {
+      toBatchInnerOperation(operation, request.partyRefs?.[index])
+    }
+  })
+}
+
+/**
  * Propose a Batch as one governed `v0_CreateTransactionOrder` intent.
  *
  * When every inner transaction belongs to the submitting account, Custody
  * assigns all the sequence numbers. As soon as another account has one, the
  * sequence numbers are fixed up front and that account's co-signature is
- * collected first (see {@link cosignedOperation}).
+ * collected first (see {@link explicitOperation}). A confidential transfer
+ * left for Custody to build is built first, on a ticket, which fixes the
+ * sequence numbers too.
  *
  * The intent id is the caller's idempotency key. A key Custody already holds
- * resolves to the existing intent: nothing is co-signed or proposed again.
+ * resolves to the existing intent: nothing is built, co-signed or proposed
+ * again.
  *
  * @param options - The state, the request and the submitter's account id.
  * @returns The intent id Custody accepted (or already had).
@@ -319,35 +351,36 @@ async function postProposal(
 export async function proposeBatchIntent(
   options: ProposeBatchOptions,
 ): Promise<string> {
-  const { state, request } = options
-  const { batch, cosigners, context } = request
+  const { state } = options
+  const { cosigners, context, operations, partyRefs } = options.request
   state.versionGuard.assertNativeTransaction('Batch')
-
+  const intentId = context.idempotencyKey ?? uuidV7()
+  assertBuiltInnersCarried(options.request)
+  const explicit = cosigners.length > 0 || operations !== undefined
+  // Before a ticket or a proof is spent on a Batch nobody can co-sign.
+  assertCosignersCanSign(cosigners)
+  if (explicit && (await intentExists(state, intentId))) {
+    return intentId
+  }
+  const built =
+    operations === undefined
+      ? { batch: options.request.batch, sends: undefined }
+      : await buildConfidentialInners(options)
   const order: OrderContext = {
     ...options,
-    intentId: context.idempotencyKey ?? uuidV7(),
-    customProperties: batchCustomProperties(batch),
+    request: { ...options.request, batch: built.batch },
+    sends: built.sends,
+    intentId,
+    customProperties: batchCustomProperties(built.batch),
   }
-  // Map every inner transaction first, so an unsupported one is refused
-  // before anything is looked up, signed or sent.
-  batch.RawTransactions.forEach((raw, index) => {
-    toBatchInnerOperation(raw.RawTransaction, request.partyRefs?.[index])
-  })
-  assertSponsoredEntriesSupported(state.versionGuard, batch)
-
-  let operation: BatchOperation
-  if (cosigners.length === 0) {
-    operation = buildBatchOperation({
-      batch,
-      sequencing: 'platform',
-      partyRefs: request.partyRefs,
-    })
-  } else {
-    if (await intentExists(state, order.intentId)) {
-      return order.intentId
-    }
-    operation = await cosignedOperation(order)
-  }
+  assertSponsoredEntriesSupported(state.versionGuard, built.batch)
+  const operation = explicit
+    ? await explicitOperation(order)
+    : buildBatchOperation({
+        batch: built.batch,
+        sequencing: 'platform',
+        partyRefs,
+      })
   await postProposal(order, operation, cosigners.length === 0)
-  return order.intentId
+  return intentId
 }

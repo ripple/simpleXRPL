@@ -22,19 +22,20 @@ import {
   assertOperationCount,
   autofillBatch,
   buildBatch,
-  isConfidentialInner,
-  plainInners,
+  builtHere,
+  isPlainInner,
   requiredBatchSigners,
   toInnerTransaction,
 } from './assemble.js'
-import type { BatchInner, InnerTransaction } from './assemble.js'
+import type { BatchInner } from './assemble.js'
 import type { CollectedInners } from './collect.js'
+import { assertLandedBatchMatches } from './landed-match.js'
 import {
-  assertLandedBatchMatches,
   deriveBatchStatus,
   readLandedBatch,
   resolveBatchSteps,
 } from './results.js'
+import { describeForSigner } from './signer-built.js'
 import type { BatchMode, BatchOutcome, BatchStep } from './types.js'
 
 /** The signer kinds that sign a Batch the SDK assembles for them. */
@@ -225,12 +226,17 @@ async function submitThroughSigner(
 ): Promise<SubmittedBatch> {
   const { mode, inners, partyRefs, cosigners, context } = prepared
   const submitter = context.account
-  // That backend builds every inner transaction itself, which it cannot do
-  // for a confidential one: those need the account's confidential key.
-  const batch = buildBatch(mode, submitter.address, plainInners(inners))
+  // That backend builds every inner transaction itself. A confidential one
+  // it can build only for an account whose confidential key it holds.
+  const { transactions, operations } = describeForSigner(inners, {
+    submitter,
+    resolveAccount: (address) => host.resolveAccount(address),
+  })
+  const batch = buildBatch(mode, submitter.address, transactions)
   validateProtocol(batch)
   const result = await submitter.signer.submitBatch?.({
     batch,
+    operations,
     cosigners,
     context,
     partyRefs,
@@ -246,7 +252,7 @@ async function submitThroughSigner(
   })
   // The signer reported a hash; make sure the Batch behind it is this one
   // before its results are presented as the outcome of these operations.
-  assertLandedBatchMatches(batch, landed.batch, result.txHash)
+  assertLandedBatchMatches({ batch, operations }, landed.batch, result.txHash)
   const steps = await resolveBatchSteps({
     ledger: host.ledger,
     batch: landed.batch,
@@ -323,12 +329,12 @@ export async function submitCollected(
   // Only an all-or-nothing Batch applies every operation: in the other modes
   // some may not apply, so each operation's own check is the right one.
   if (mode === 'allOrNothing') {
-    await assertBudgetsCoverBatch(
-      host,
-      collected.inners.filter(
-        (inner): inner is InnerTransaction => !isConfidentialInner(inner),
-      ),
-    )
+    await assertBudgetsCoverBatch(host, collected.inners.filter(isPlainInner))
+  }
+  if (submitter.signer.submitBatch === undefined) {
+    // Refused before any co-signer is looked at: a Batch assembled here
+    // cannot hold an operation only an account's signer can build.
+    builtHere(collected.inners)
   }
   const cosigners = requiredBatchSigners(
     submitter.address,

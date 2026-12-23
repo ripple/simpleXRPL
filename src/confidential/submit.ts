@@ -197,8 +197,8 @@ async function submitThroughSigner(
  * @param host - The client the operation runs against.
  * @param queued - The operation, its account and the caller's options.
  * @returns The result, with the transaction when one was submitted.
- * @throws {@link SignerCapabilityError} for an operation queued for a Batch
- *   whose account's signer holds the key: such a Batch is not supported.
+ * @throws Whatever the account's signer refuses the operation with, when it
+ *   holds the key and cannot carry the operation inside a Batch.
  */
 export async function submitConfidential(
   host: SubmissionHost,
@@ -207,14 +207,11 @@ export async function submitConfidential(
   const custodial = signerHoldsKey(queued.account)
   if (host.captureConfidential !== undefined) {
     refuseSponsorInBatch(queued.options?.sponsor, queued.operation)
-    if (custodial) {
-      throw new SignerCapabilityError(
-        'A confidential token operation cannot go in a Batch for ' +
-          `${queued.account.address}: its ${queued.account.signer.kind} ` +
-          'signer holds the confidential key and builds each proof itself. ' +
-          'Submit the operation on its own.',
-      )
-    }
+    // A signer that holds the key says here, as the operation is queued,
+    // whether it can carry it inside a Batch at all.
+    queued.account.signer.checkConfidential?.(queued.operation, {
+      inBatch: true,
+    })
     return { result: host.captureConfidential(queued) }
   }
   if (custodial) {
